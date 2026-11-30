@@ -75,6 +75,7 @@ ALLOWED_CHAT_IDS: set[int] = {
 # ─────────────────────────────────────────────
 PAPER_TRADING: bool = _get("PAPER_TRADING", "false").lower() == "true"
 BYPASS_NEWS_FILTER: bool = _get("BYPASS_NEWS_FILTER", "false").lower() == "true"
+REQUIRE_H4_ALIGNMENT: bool = _get("REQUIRE_H4_ALIGNMENT", "false").lower() == "true"
 
 # ─────────────────────────────────────────────
 # Risk Settings

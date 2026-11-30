@@ -270,9 +270,15 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
         <path 
           d={emaCurvePath} 
           fill="none" 
-          stroke="#a67c38" 
-          strokeWidth={2.0} 
-          strokeDasharray="4 3" 
+          stroke="#38250f" 
+          strokeWidth={2.4} 
+          strokeLinecap="round" 
+        />
+        <path 
+          d={emaCurvePath} 
+          fill="none" 
+          stroke="#b88d3d" 
+          strokeWidth={1.8} 
           strokeLinecap="round" 
         />
 
@@ -280,8 +286,8 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
         <path 
           d={upperCurvePath} 
           fill="none" 
-          stroke="#543710" 
-          strokeWidth={2.8} 
+          stroke="#261705" 
+          strokeWidth={3.8} 
           filter="url(#upperTubeShadow)" 
           strokeLinecap="round" 
           strokeLinejoin="round" 
@@ -289,11 +295,19 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
         <path 
           d={upperCurvePath} 
           fill="none" 
-          stroke="#946b2e" 
-          strokeWidth={1.2} 
+          stroke="#a67c38" 
+          strokeWidth={2.2} 
           strokeLinecap="round" 
           strokeLinejoin="round" 
-          opacity={0.7} 
+        />
+        <path 
+          d={upperCurvePath} 
+          fill="none" 
+          stroke="#dfc391" 
+          strokeWidth={1.0} 
+          strokeLinecap="round" 
+          strokeLinejoin="round" 
+          opacity={0.85} 
         />
 
         {/* ── Bottom Timestamp Axis ── */}
@@ -422,15 +436,25 @@ export default function MainChartPanel({ engine, equityData, marketChart, loadin
   // Real or synthetic candle stream for live candlestick chart
   const candleData = useMemo(() => {
     if (marketChart?.candles && marketChart.candles.length >= 5) {
-      return marketChart.candles.map(c => ({
-        ...c,
-        open: Number(c.open || c.close),
-        high: Number(c.high || Math.max(c.open || c.close, c.close) + 0.6),
-        low: Number(c.low || Math.min(c.open || c.close, c.close) - 0.5),
-        close: Number(c.close || c.price),
-        ema: Number(c.ema || ema200),
-        upperBand: Number(c.high ? c.high + 1.2 : (c.close + 2.0))
-      }));
+      const raw = marketChart.candles;
+      let smoothUpper = Number(raw[0].high || raw[0].close) + 1.2;
+      return raw.map((c) => {
+        const o = Number(c.open || c.close);
+        const cl = Number(c.close || c.price);
+        const h = Number(c.high || Math.max(o, cl) + 0.6);
+        const l = Number(c.low || Math.min(o, cl) - 0.5);
+        const targetUpper = Math.max(h + 1.4, cl + 2.0);
+        smoothUpper = smoothUpper * 0.78 + targetUpper * 0.22;
+        return {
+          ...c,
+          open: o,
+          high: h,
+          low: l,
+          close: cl,
+          ema: Number(c.ema || ema200),
+          upperBand: Number(smoothUpper)
+        };
+      });
     }
 
     // High quality synthetic 34-candle sequence matching reference image aesthetics

@@ -87,11 +87,12 @@ EMA_MIN_BUFFER = ATR_MULTIPLIER = TRAIL_ATR_MULT = SL_ATR_MULT = PULLBACK_ATR_MU
 RISK_PERCENT = DAILY_LOSS_LIMIT = DAILY_PROFIT_TARGET = None
 MAX_TRADES_PER_DAY = MIN_SCORE = EMA_PERIOD = ATR_PERIOD = None
 M1_TF = H1_TF = H4_TF = None
+REQUIRE_H4_ALIGNMENT = None
 
 # Loss protection, Scale-Out & RSI guard
 LOSS_LOCK_EXPIRE_HOURS = 24
-RSI_OVERSOLD_BLOCK  = 36.0   # Block SELL entries when RSI is below this (market already exhausted)
-RSI_OVERBOUGHT_BLOCK = 64.0  # Block BUY entries when RSI is above this (market already exhausted)
+RSI_OVERSOLD_BLOCK  = 26.0   # Block SELL entries when RSI is below this (market already exhausted)
+RSI_OVERBOUGHT_BLOCK = 74.0  # Block BUY entries when RSI is above this (market already exhausted)
 BREAKEVEN_ATR_MULT  = 0.5    # Move SL to entry price once profit exceeds this × ATR
 SCALE_OUT_ATR_MULT  = 1.0    # Bank 50% partial profit once gain reaches this × ATR
 
@@ -213,7 +214,7 @@ def _lazy_init():
     DEVIATION           = 20
     EMA_MIN_BUFFER      = 1.0       # legacy, kept for backward compat
     PULLBACK_ATR_MULT   = 3.0       # pullback detected when gap < atr * this
-    ATR_MULTIPLIER      = 0.5
+    ATR_MULTIPLIER      = 0.20      # relaxed from 0.5 to allow bounce execution near EMA
     TRAIL_ATR_MULT      = 1.2
     SL_ATR_MULT         = 1.8       # Upgraded from 1.5 to 1.8 for breathing room against M1 Gold noise
     RISK_PERCENT        = config.RISK_PERCENT
@@ -221,6 +222,7 @@ def _lazy_init():
     DAILY_PROFIT_TARGET = config.DAILY_PROFIT_TARGET
     MAX_TRADES_PER_DAY  = config.MAX_TRADES_PER_DAY
     MIN_SCORE           = config.MIN_SCORE_TO_TRADE
+    REQUIRE_H4_ALIGNMENT = getattr(config, "REQUIRE_H4_ALIGNMENT", False)
 
 
     _initialized = True
@@ -1100,12 +1102,15 @@ def _tick() -> None:
             # ── 1. Pullback Detection (Technical Setup Phase) ──
             _gap = abs(price - ema)
             _pb_buffer = atr * PULLBACK_ATR_MULT
-            if h1_trend == TREND_BULLISH and h4_trend != TREND_BEARISH:
+            h4_aligned_bull = (h4_trend != TREND_BEARISH) if REQUIRE_H4_ALIGNMENT else True
+            h4_aligned_bear = (h4_trend != TREND_BULLISH) if REQUIRE_H4_ALIGNMENT else True
+
+            if h1_trend == TREND_BULLISH and h4_aligned_bull:
                 if _gap < _pb_buffer:
                     if not ustate["pullback_seen"]:
                         ustate["pullback_seen"] = True
                         logger.info(f"User {user['name']} pullback spotted on M1 (Bullish Setup) | gap={_gap:.2f} < buffer={_pb_buffer:.2f}")
-            elif h1_trend == TREND_BEARISH and h4_trend != TREND_BULLISH:
+            elif h1_trend == TREND_BEARISH and h4_aligned_bear:
                 if _gap < _pb_buffer:
                     if not ustate["pullback_seen"]:
                         ustate["pullback_seen"] = True
@@ -1172,7 +1177,7 @@ def _tick() -> None:
                 continue
 
             # ── 4. Trade Entry Triggers (Execution Phase) ──
-            if h1_trend == TREND_BULLISH and h4_trend != TREND_BEARISH and (rl_action == "BUY" or rl_degenerate):
+            if h1_trend == TREND_BULLISH and h4_aligned_bull and (rl_action == "BUY" or rl_degenerate):
                 if ustate["pullback_seen"] and price > ema:
                     # Apply consolidation filter here to block trade entry only, not pullback detection
                     if abs(price - ema) < atr * ATR_MULTIPLIER:
@@ -1186,7 +1191,9 @@ def _tick() -> None:
                         rsi=rsi, macd_line=macd_l, macd_signal=macd_s, direction="BUY"
                     )
                     min_req_score = max(int(getattr(config, "MIN_SCORE_TO_TRADE", 75)), regime_score_threshold)
-                    logger.info(f"User {user['name']} BUY score={score}/{min_req_score} | {reasons}")
+                    # Moderated risk if trading counter to the 33-day H4 macro EMA
+                    effective_risk_mult = risk_multiplier * (0.75 if h4_trend == TREND_BEARISH else 1.0)
+                    logger.info(f"User {user['name']} BUY score={score}/{min_req_score} | h4={h4_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
                     if score >= min_req_score:
                         # ── Random Forest Meta-Filter Evaluation ──
                         rf_prob = 0.50
@@ -1200,14 +1207,14 @@ def _tick() -> None:
 
                         base_conv = float(rl_conf.get("BUY", 1.0)) if not rl_degenerate else 1.0
                         buy_conviction = max(base_conv, float(rf_prob * 1.5))
-                        if send_order(user_id, risk_multiplier, mt5.ORDER_TYPE_BUY, atr, score, conviction=buy_conviction, rf_prob=rf_prob):
+                        if send_order(user_id, effective_risk_mult, mt5.ORDER_TYPE_BUY, atr, score, conviction=buy_conviction, rf_prob=rf_prob):
                             ustate["state"] = STATE_IN_TRADE
                             ustate["trend"] = TREND_BULLISH
                             ustate["pullback_seen"] = False
                             ustate["breakeven_done"] = False
                             ustate["partial_tp_done"] = False
 
-            elif h1_trend == TREND_BEARISH and h4_trend != TREND_BULLISH and (rl_action == "SELL" or rl_degenerate):
+            elif h1_trend == TREND_BEARISH and h4_aligned_bear and (rl_action == "SELL" or rl_degenerate):
                 if ustate["pullback_seen"] and price < ema:
                     # Apply consolidation filter here to block trade entry only, not pullback detection
                     if abs(price - ema) < atr * ATR_MULTIPLIER:
@@ -1221,7 +1228,9 @@ def _tick() -> None:
                         rsi=rsi, macd_line=macd_l, macd_signal=macd_s, direction="SELL"
                     )
                     min_req_score = max(int(getattr(config, "MIN_SCORE_TO_TRADE", 75)), regime_score_threshold)
-                    logger.info(f"User {user['name']} SELL score={score}/{min_req_score} | {reasons}")
+                    # Moderated risk if trading counter to the 33-day H4 macro EMA
+                    effective_risk_mult = risk_multiplier * (0.75 if h4_trend == TREND_BULLISH else 1.0)
+                    logger.info(f"User {user['name']} SELL score={score}/{min_req_score} | h4={h4_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
                     if score >= min_req_score:
                         # ── Random Forest Meta-Filter Evaluation ──
                         rf_prob = 0.50
@@ -1235,7 +1244,7 @@ def _tick() -> None:
 
                         base_conv = float(rl_conf.get("SELL", 1.0)) if not rl_degenerate else 1.0
                         sell_conviction = max(base_conv, float(rf_prob * 1.5))
-                        if send_order(user_id, risk_multiplier, mt5.ORDER_TYPE_SELL, atr, score, conviction=sell_conviction, rf_prob=rf_prob):
+                        if send_order(user_id, effective_risk_mult, mt5.ORDER_TYPE_SELL, atr, score, conviction=sell_conviction, rf_prob=rf_prob):
                             ustate["state"] = STATE_IN_TRADE
                             ustate["trend"] = TREND_BEARISH
                             ustate["pullback_seen"] = False
