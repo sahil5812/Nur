@@ -65,7 +65,12 @@ class PaperTrader:
                             tp=d.get("tp", 0.0),
                             score=d.get("score", 0),
                             entry_time=d.get("entry_time", datetime.now().isoformat()),
-                            magic=d.get("magic", 123456)
+                            magic=d.get("magic", 123456),
+                            user_id=d.get("user_id", 0),
+                            comment=d.get("comment", ""),
+                            peak_profit=d.get("peak_profit", max(0.0, float(d.get("profit", 0.0)))),
+                            breakeven_done=d.get("breakeven_done", False),
+                            partial_tp_done=d.get("partial_tp_done", False),
                         )
                         self._positions.append(pos)
                     self._next_ticket = max([p.ticket for p in self._positions], default=9999) + 1
@@ -98,7 +103,12 @@ class PaperTrader:
                     "tp": pos.tp,
                     "score": getattr(pos, "score", 0),
                     "entry_time": pos.entry_time,
-                    "magic": getattr(pos, "magic", 0)
+                    "magic": getattr(pos, "magic", 0),
+                    "user_id": getattr(pos, "user_id", 0),
+                    "comment": getattr(pos, "comment", ""),
+                    "peak_profit": getattr(pos, "peak_profit", 0.0),
+                    "breakeven_done": getattr(pos, "breakeven_done", False),
+                    "partial_tp_done": getattr(pos, "partial_tp_done", False),
                 })
             path.write_text(json.dumps(data, indent=2))
         except Exception as exc:
@@ -113,6 +123,9 @@ class PaperTrader:
         score: int = 0,
         symbol: str = "XAUUSD",
         magic: int = 123456,
+        tp: float = 0.0,
+        user_id: int = 0,
+        comment: str = "",
     ) -> bool:
         """Simulate opening a trade. Returns True (mimics successful order_send)."""
         direction = "BUY" if order_type == mt5.ORDER_TYPE_BUY else "SELL"
@@ -128,19 +141,24 @@ class PaperTrader:
             price_current=price,
             profit=0.0,
             sl=sl,
-            tp=0.0,
+            tp=tp,
             score=score,
             entry_time=datetime.now().isoformat(),
             magic=magic,
+            user_id=user_id,
+            comment=comment,
+            peak_profit=0.0,
+            breakeven_done=False,
+            partial_tp_done=False,
         )
         self._positions.append(pos)
         self._save_state()
 
         trade_log.info(
             f"[PAPER] OPEN {direction} | ticket={ticket} | "
-            f"price={price:.2f} | sl={sl:.2f} | lot={lot} | score={score} | magic={magic}"
+            f"price={price:.2f} | sl={sl:.2f} | tp={tp:.2f} | lot={lot} | score={score} | magic={magic} | user={user_id}"
         )
-        logger.info(f"📝 [PAPER] {direction} opened @ {price:.2f} | SL={sl:.2f} | lot={lot} | magic={magic}")
+        logger.info(f"📝 [PAPER] {direction} opened @ {price:.2f} | SL={sl:.2f} | TP={tp:.2f} | lot={lot} | magic={magic}")
         return True
 
     def get_positions(self) -> list[SimpleNamespace]:
@@ -219,13 +237,22 @@ class PaperTrader:
             if pos.type == mt5.ORDER_TYPE_BUY:
                 pos.profit = (current_price - pos.price_open) * pos.volume * _PNL_MULTIPLIER
                 sl_hit = pos.sl > 0 and current_price <= pos.sl
+                tp_hit = pos.tp > 0 and current_price >= pos.tp
             else:
                 pos.profit = (pos.price_open - current_price) * pos.volume * _PNL_MULTIPLIER
                 sl_hit = pos.sl > 0 and current_price >= pos.sl
+                tp_hit = pos.tp > 0 and current_price <= pos.tp
 
             pos.price_current = current_price
+            pos.peak_profit = max(getattr(pos, "peak_profit", 0.0), pos.profit)
 
-            if sl_hit:
+            if tp_hit:
+                pos.close_reason = "TP hit [paper]"
+                self._close_position(pos, current_price, "TP hit")
+                self._closed_this_tick.append(pos)
+                changed = True
+            elif sl_hit:
+                pos.close_reason = "SL hit [paper]"
                 self._close_position(pos, current_price, "SL hit")
                 self._closed_this_tick.append(pos)
                 changed = True

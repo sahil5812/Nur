@@ -89,12 +89,17 @@ MAX_TRADES_PER_DAY = MIN_SCORE = EMA_PERIOD = ATR_PERIOD = None
 M1_TF = H1_TF = H4_TF = None
 REQUIRE_H4_ALIGNMENT = None
 
-# Loss protection, Scale-Out & RSI guard
+# Loss protection, Scale-Out, TP, Peak Lock & RSI guard
 LOSS_LOCK_EXPIRE_HOURS = 24
 RSI_OVERSOLD_BLOCK  = 26.0   # Block SELL entries when RSI is below this (market already exhausted)
 RSI_OVERBOUGHT_BLOCK = 74.0  # Block BUY entries when RSI is above this (market already exhausted)
 BREAKEVEN_ATR_MULT  = 0.5    # Move SL to entry price once profit exceeds this × ATR
 SCALE_OUT_ATR_MULT  = 1.0    # Bank 50% partial profit once gain reaches this × ATR
+TP_ATR_MULT         = 8.0    # Safety hard Take-Profit target (8× ATR windfall cap)
+PEAK_LOCK_ARM_ATR   = 2.5    # Arm peak-profit protection once gain reaches 2.5× ATR
+PEAK_LOCK_KEEP_RATIO = 0.72  # Book 100% profit if floating profit retraces >28% from peak
+
+_last_rt_manage_ts = 0.0
 
 _initialized = False
 
@@ -248,6 +253,9 @@ def _get_user_state(user_id: int) -> dict:
             "entry_time": None,
             "ticket": None,
             "breakeven_done": False,
+            "partial_tp_done": False,
+            "peak_profit": 0.0,
+            "tp": 0.0,
             "custom_cooldown": 30,
             "last_loss_price": 0.0,
             "last_trade_pnl": 0.0,
@@ -341,16 +349,21 @@ def send_order(
 
     price = tick.ask if order_type == mt5.ORDER_TYPE_BUY else tick.bid
     sl    = price - atr * SL_ATR_MULT if order_type == mt5.ORDER_TYPE_BUY else price + atr * SL_ATR_MULT
+    tp    = price + atr * TP_ATR_MULT if order_type == mt5.ORDER_TYPE_BUY else price - atr * TP_ATR_MULT
     lot   = calculate_lot(
         atr, score, user_id=user_id, risk_multiplier=risk_multiplier, conviction=conviction, rf_prob=rf_prob
     )
     side  = "BUY" if order_type == mt5.ORDER_TYPE_BUY else "SELL"
 
-    ustate["entry_price"] = price
-    ustate["sl"]          = round(sl, 2)
-    ustate["lot"]         = lot
-    ustate["score"]       = score
-    ustate["entry_time"]  = datetime.now().isoformat()
+    ustate["entry_price"]     = price
+    ustate["sl"]              = round(sl, 2)
+    ustate["tp"]              = round(tp, 2)
+    ustate["lot"]             = lot
+    ustate["score"]           = score
+    ustate["entry_time"]      = datetime.now().isoformat()
+    ustate["peak_profit"]     = 0.0
+    ustate["breakeven_done"]  = False
+    ustate["partial_tp_done"] = False
 
     user_name = f"User {user_id}"
     try:
@@ -362,20 +375,23 @@ def send_order(
         pass
 
     if config.PAPER_TRADING:
-        ok = _paper.open_position(order_type, price, round(sl, 2), lot, score, SYMBOL, magic=magic)
+        ok = _paper.open_position(
+            order_type, price, round(sl, 2), lot, score, SYMBOL,
+            magic=magic, tp=round(tp, 2), user_id=user_id, comment=f"NUR SaaS {user_id}"
+        )
         if ok:
-            logger.info(f"📝 [PAPER] User {user_name} | {side} | {price:.2f} | SL={sl:.2f} | lot={lot} | score={score} | magic={magic}")
+            logger.info(f"📝 [PAPER] User {user_name} | {side} | {price:.2f} | SL={sl:.2f} | TP={tp:.2f} | lot={lot} | score={score} | magic={magic}")
             paper_positions = _paper.get_positions()
             if paper_positions:
                 ustate["ticket"] = paper_positions[-1].ticket
             if shared_state.send_message:
-                shared_state.send_message(f"👤 {user_name} | 📝 [PAPER] {side}\nPrice:{price:.2f} SL:{sl:.2f} Lot:{lot}")
+                shared_state.send_message(f"👤 {user_name} | 📝 [PAPER] {side}\nPrice:{price:.2f} SL:{sl:.2f} TP:{tp:.2f} Lot:{lot}")
         return ok
 
     request = {
         "action": mt5.TRADE_ACTION_DEAL, "symbol": SYMBOL,
         "volume": lot, "type": order_type, "price": price,
-        "sl": round(sl, 2), "deviation": DEVIATION,
+        "sl": round(sl, 2), "tp": round(tp, 2), "deviation": DEVIATION,
         "comment": f"NUR SaaS {user_id}", "type_time": mt5.ORDER_TIME_GTC,
         "type_filling": mt5.ORDER_FILLING_IOC,
         "magic": magic,
@@ -400,17 +416,52 @@ def modify_sl(position, new_sl: float) -> None:
                     "position": position.ticket, "sl": round(new_sl, 2)})
 
 
-def trail_stop_loss(position, atr: float) -> None:
+def trail_stop_loss(position, atr: float, entry_price: float = 0.0) -> None:
+    """
+    Dynamic tiered trailing stop loss:
+      - Base (< 2.0x ATR gain): 1.2x ATR trail
+      - Solid (>= 2.0x ATR gain): 0.75x ATR trail
+      - Huge run (>= 3.5x ATR gain): 0.45x ATR trail to lock large profits
+    """
     tick = mt5.symbol_info_tick(SYMBOL)
     if tick is None: return
+    ref_entry = entry_price if entry_price > 0 else getattr(position, "price_open", 0.0)
+
     if position.type == mt5.ORDER_TYPE_BUY:
-        new_sl = tick.bid - atr * TRAIL_ATR_MULT
+        gain = (tick.bid - ref_entry) if ref_entry > 0 else 0.0
+        trail_mult = 0.45 if gain >= atr * 3.5 else (0.75 if gain >= atr * 2.0 else TRAIL_ATR_MULT)
+        new_sl = tick.bid - atr * trail_mult
         if position.sl == 0 or new_sl > position.sl:
             modify_sl(position, new_sl)
     elif position.type == mt5.ORDER_TYPE_SELL:
-        new_sl = tick.ask + atr * TRAIL_ATR_MULT
+        gain = (ref_entry - tick.ask) if ref_entry > 0 else 0.0
+        trail_mult = 0.45 if gain >= atr * 3.5 else (0.75 if gain >= atr * 2.0 else TRAIL_ATR_MULT)
+        new_sl = tick.ask + atr * trail_mult
         if position.sl == 0 or new_sl < position.sl:
             modify_sl(position, new_sl)
+
+
+def close_single_position(position, price: float, reason: str, user_id: int) -> bool:
+    """Immediately closes a single open position (Paper or MT5) and logs the booked PnL."""
+    ustate = _get_user_state(user_id)
+    closed_ok = False
+    realized_pnl = float(getattr(position, "profit", 0.0))
+
+    if config.PAPER_TRADING and _paper:
+        closed_pos = _paper.close_position(position.ticket, price, reason)
+        if closed_pos:
+            realized_pnl = closed_pos.profit
+            closed_ok = True
+    else:
+        if close_position_mt5(position):
+            closed_ok = True
+
+    if closed_ok:
+        _handle_trade_closed(realized_pnl, price, reason, user_id=user_id)
+        ustate["state"] = STATE_COOLDOWN
+        ustate["ticket"] = None
+        ustate["peak_profit"] = 0.0
+    return closed_ok
 
 
 def _handle_trade_closed(
@@ -573,43 +624,255 @@ def close_all_positions(user_id: int) -> int:
     return closed_count
 
 
-def sync_agent_with_manual_trades(user_id: int) -> None:
-    ustate = _get_user_state(user_id)
+def _attach_position_to_user(ustate: dict, user_id: int, pos) -> None:
+    """Populate user state from an open MT5 or Paper position (after restart or manual entry)."""
+    ustate["state"] = STATE_IN_TRADE
+    ustate["ticket"] = pos.ticket
+    ustate["trend"] = TREND_BULLISH if pos.type == mt5.ORDER_TYPE_BUY else TREND_BEARISH
+    ustate["entry_price"] = float(getattr(pos, "price_open", 0.0))
+    ustate["sl"] = float(getattr(pos, "sl", 0.0))
+    ustate["tp"] = float(getattr(pos, "tp", 0.0))
+    ustate["lot"] = float(getattr(pos, "volume", 0.0))
+    ustate["score"] = getattr(pos, "score", ustate.get("score", 75))
+    ustate["entry_time"] = getattr(pos, "entry_time", datetime.now().isoformat())
+    ustate["last_known_profit"] = float(getattr(pos, "profit", 0.0))
+    ustate["peak_profit"] = max(
+        float(getattr(pos, "peak_profit", 0.0)),
+        float(getattr(pos, "profit", 0.0)),
+    )
+    sl_at_be = (
+        (pos.type == mt5.ORDER_TYPE_BUY and ustate["sl"] >= ustate["entry_price"] > 0)
+        or (pos.type == mt5.ORDER_TYPE_SELL and 0 < ustate["sl"] <= ustate["entry_price"])
+    )
+    ustate["breakeven_done"] = bool(getattr(pos, "breakeven_done", False) or sl_at_be)
+    ustate["partial_tp_done"] = bool(getattr(pos, "partial_tp_done", False))
+
+
+def sync_all_open_positions(active_users: list[dict]) -> None:
+    """
+    Reconciles active MT5/Paper positions (BOTH bot magic=123456 and manual magic=999999)
+    with in-memory user states so trades restored from disk or restart are NEVER orphaned.
+    """
     positions = get_positions()
-    
-    user_position = None
-    user_ticket = ustate.get("ticket")
-    
-    if user_ticket is not None:
-        for pos in positions:
-            if pos.ticket == user_ticket:
-                user_position = pos
+    if not positions:
+        return
+
+    open_by_ticket = {pos.ticket: pos for pos in positions}
+    claimed_tickets = set()
+
+    # Pass 1: Keep already-tracked valid tickets
+    for user in active_users:
+        uid = user["user_id"]
+        ustate = _get_user_state(uid)
+        t = ustate.get("ticket")
+        if t is not None and t in open_by_ticket:
+            claimed_tickets.add(t)
+
+    # Pass 2: Match untracked positions by explicit user_id or comment tag
+    for pos in positions:
+        if pos.ticket in claimed_tickets:
+            continue
+        pos_uid = getattr(pos, "user_id", 0) or 0
+        comment = getattr(pos, "comment", "") or ""
+        for user in active_users:
+            uid = user["user_id"]
+            ustate = _get_user_state(uid)
+            if ustate.get("ticket") is not None and ustate.get("ticket") in open_by_ticket:
+                continue
+            belongs = (pos_uid == uid) or (f"NUR SaaS {uid}" in comment)
+            if belongs:
+                _attach_position_to_user(ustate, uid, pos)
+                claimed_tickets.add(pos.ticket)
+                magic = getattr(pos, "magic", 0)
+                logger.info(
+                    f"🔄 Recovered active {'manual' if magic == 999999 else 'bot'} position "
+                    f"ticket={pos.ticket} for user {uid} (entry={pos.price_open:.2f}, pnl={getattr(pos, 'profit', 0.0):+.2f})"
+                )
                 break
-                
-    if not user_position:
-        for pos in positions:
-            magic = getattr(pos, "magic", 0)
-            comment = getattr(pos, "comment", "")
-            
-            belongs = False
-            if f"NUR SaaS {user_id}" in comment or comment == f"NUR SaaS {user_id}":
-                belongs = True
-            elif user_id == 1 and not comment:
-                belongs = True
-                
-            if belongs and magic == 999999:
-                user_position = pos
-                break
-                
-    if user_position:
-        if ustate["state"] != STATE_IN_TRADE:
-            ustate["state"] = STATE_IN_TRADE
-            ustate["ticket"] = user_position.ticket
-            ustate["trend"] = TREND_BULLISH if user_position.type == mt5.ORDER_TYPE_BUY else TREND_BEARISH
-            ustate["entry_price"] = user_position.price_open
-            ustate["sl"] = user_position.sl
-            ustate["lot"] = user_position.volume
-            logger.info(f"Synchronized user {user_id} state to STATE_IN_TRADE with manual position ticket {user_position.ticket}")
+
+    # Pass 3: Legacy fallback for paper/MT5 positions saved without user_id/comment
+    for pos in positions:
+        if pos.ticket in claimed_tickets:
+            continue
+        pos_uid = getattr(pos, "user_id", 0) or 0
+        comment = getattr(pos, "comment", "") or ""
+        if pos_uid != 0 or comment:
+            continue
+        for user in active_users:
+            uid = user["user_id"]
+            ustate = _get_user_state(uid)
+            if ustate.get("ticket") is not None and ustate.get("ticket") in open_by_ticket:
+                continue
+            _attach_position_to_user(ustate, uid, pos)
+            if config.PAPER_TRADING:
+                pos.user_id = uid
+                pos.comment = f"NUR SaaS {uid}"
+            claimed_tickets.add(pos.ticket)
+            logger.info(
+                f"🔄 Assigned legacy open position ticket={pos.ticket} to user {uid} "
+                f"(entry={pos.price_open:.2f}, pnl={getattr(pos, 'profit', 0.0):+.2f})"
+            )
+            break
+
+
+def sync_agent_with_manual_trades(user_id: int) -> None:
+    """Backward-compatible single-user wrapper around sync_all_open_positions."""
+    sync_all_open_positions([{"user_id": user_id}])
+
+
+def _manage_open_position(user: dict, ustate: dict, user_position, price: float, atr: float, rsi: float) -> None:
+    """
+    Actively manages an open trade:
+      1. Tracks peak floating profit
+      2. Peak Profit Drawback Guard & RSI Extreme Profit Lock (books big profits before full reversal)
+      3. Scale-Out 50% Partial TP @ 1.0x ATR (+ moves SL to Breakeven)
+      4. Breakeven SL @ 0.5x ATR
+      5. Dynamic Tiered Trailing Stop Loss (1.2x -> 0.75x -> 0.45x ATR)
+    """
+    user_id = user["user_id"]
+    ustate["last_known_profit"] = float(user_position.profit)
+    ustate["peak_profit"] = max(float(ustate.get("peak_profit", 0.0)), float(user_position.profit))
+    if config.PAPER_TRADING:
+        user_position.peak_profit = ustate["peak_profit"]
+
+    safe_atr = max(float(atr), 0.5)
+    entry_price = ustate.get("entry_price") or getattr(user_position, "price_open", price)
+
+    # ── 1. Peak Profit Lock & RSI Extreme Reversal Profit-Take ──
+    peak_arm_threshold = safe_atr * PEAK_LOCK_ARM_ATR * user_position.volume * 100.0
+    if ustate["peak_profit"] >= peak_arm_threshold and user_position.profit > 0:
+        if user_position.profit <= ustate["peak_profit"] * PEAK_LOCK_KEEP_RATIO:
+            logger.info(
+                f"💎 User {user['name']} Peak Profit Lock triggered @ {price:.2f} | "
+                f"Booking +${user_position.profit:.2f} (peak was +${ustate['peak_profit']:.2f})"
+            )
+            close_single_position(user_position, price, "Peak Profit Lock", user_id)
+            return
+
+        is_buy = user_position.type == mt5.ORDER_TYPE_BUY
+        if ((is_buy and rsi >= 80.0) or (not is_buy and rsi <= 20.0)) and user_position.profit <= ustate["peak_profit"] * 0.85:
+            logger.info(
+                f"🎯 User {user['name']} RSI Extreme Profit Lock (RSI={rsi:.1f}) @ {price:.2f} | "
+                f"Booking +${user_position.profit:.2f}"
+            )
+            close_single_position(user_position, price, "RSI Extreme Profit Lock", user_id)
+            return
+
+    # ── 2. Scale-Out Partial TP: Bank 50% Profit @ 1.0x ATR ──
+    if not ustate.get("partial_tp_done", False):
+        scale_out_threshold = safe_atr * SCALE_OUT_ATR_MULT * user_position.volume * 100.0
+        if user_position.profit >= scale_out_threshold:
+            half_lot = round(user_position.volume / 2.0, 2)
+            if half_lot >= 0.01:
+                partial_pnl = 0.0
+                if config.PAPER_TRADING:
+                    res = _paper.partial_close_position(user_position.ticket, half_lot, price, "Partial TP 50% [paper]")
+                    if res:
+                        partial_pnl = res[0]
+                else:
+                    close_type = mt5.ORDER_TYPE_SELL if user_position.type == mt5.ORDER_TYPE_BUY else mt5.ORDER_TYPE_BUY
+                    req = {
+                        "action": mt5.TRADE_ACTION_DEAL,
+                        "position": user_position.ticket,
+                        "symbol": SYMBOL,
+                        "volume": half_lot,
+                        "type": close_type,
+                        "price": price,
+                        "deviation": DEVIATION,
+                        "magic": getattr(user_position, "magic", 123456),
+                        "comment": f"NUR Partial TP {user_id}",
+                        "type_time": mt5.ORDER_TIME_GTC,
+                        "type_filling": mt5.ORDER_FILLING_IOC,
+                    }
+                    res_mt5 = mt5.order_send(req)
+                    if res_mt5 and res_mt5.retcode == mt5.TRADE_RETCODE_DONE:
+                        partial_pnl = (price - entry_price) * half_lot * 100 if user_position.type == mt5.ORDER_TYPE_BUY else (entry_price - price) * half_lot * 100
+
+                _handle_trade_closed(partial_pnl, price, "Partial TP 50%", user_id=user_id, is_partial=True, partial_lot=half_lot)
+                ustate["partial_tp_done"] = True
+                modify_sl(user_position, entry_price)
+                ustate["breakeven_done"] = True
+                if config.PAPER_TRADING:
+                    user_position.partial_tp_done = True
+                    user_position.breakeven_done = True
+                    _paper._save_state()
+                logger.info(
+                    f"User {user['name']} 🎯 Scale-Out 50% ({half_lot} lots) booked @ {price:.2f} | "
+                    f"Banked profit=+${partial_pnl:.2f} | Remaining {user_position.volume:.2f} lots locked at Breakeven {entry_price:.2f}"
+                )
+
+    # ── 3. Breakeven Stop Loss: move SL to entry once profit > BREAKEVEN_ATR_MULT × ATR ──
+    if not ustate.get("breakeven_done", False):
+        breakeven_threshold = safe_atr * BREAKEVEN_ATR_MULT * user_position.volume * 100.0
+        if user_position.profit >= breakeven_threshold:
+            if user_position.type == mt5.ORDER_TYPE_BUY and (user_position.sl == 0 or user_position.sl < entry_price):
+                modify_sl(user_position, entry_price)
+                ustate["breakeven_done"] = True
+                if config.PAPER_TRADING:
+                    user_position.breakeven_done = True
+                    _paper._save_state()
+                logger.info(f"User {user['name']} ✅ Breakeven SL moved to entry {entry_price:.2f} (profit={user_position.profit:.2f})")
+            elif user_position.type == mt5.ORDER_TYPE_SELL and (user_position.sl == 0 or user_position.sl > entry_price):
+                modify_sl(user_position, entry_price)
+                ustate["breakeven_done"] = True
+                if config.PAPER_TRADING:
+                    user_position.breakeven_done = True
+                    _paper._save_state()
+                logger.info(f"User {user['name']} ✅ Breakeven SL moved to entry {entry_price:.2f} (profit={user_position.profit:.2f})")
+
+    # ── 4. Dynamic Tiered Trailing Stop Loss ──
+    trail_stop_loss(user_position, safe_atr, entry_price=entry_price)
+
+
+def _realtime_manage_positions(active_users: list[dict], live_price: float) -> None:
+    """
+    Runs intra-candle (~every 1s) whenever there are open positions so live profit peaks,
+    partial TPs, breakevens, trailing SLs, and paper SL/TP hits execute in real time
+    instead of waiting up to 60 seconds for an M1 candle close.
+    """
+    global _last_rt_manage_ts
+    now_ts = time.time()
+    if (now_ts - _last_rt_manage_ts) < 1.0:
+        return
+    _last_rt_manage_ts = now_ts
+
+    atr = float(globals().get("_current_atr", 2.0) or 2.0)
+    rsi = float(globals().get("_last_rsi", 50.0) or 50.0)
+
+    closed_paper = []
+    if config.PAPER_TRADING and _paper:
+        closed_paper = _paper.update(live_price)
+
+    positions = get_positions()
+    pos_by_ticket = {p.ticket: p for p in positions}
+
+    for user in active_users:
+        uid = user["user_id"]
+        ustate = _get_user_state(uid)
+        user_ticket = ustate.get("ticket")
+        if user_ticket is None:
+            continue
+
+        if config.PAPER_TRADING and closed_paper:
+            closed_pos = next((cp for cp in closed_paper if cp.ticket == user_ticket), None)
+            if closed_pos:
+                reason = getattr(closed_pos, "close_reason", "SL hit [paper]")
+                _handle_trade_closed(closed_pos.profit, live_price, reason, user_id=uid)
+                ustate["state"] = STATE_COOLDOWN
+                ustate["ticket"] = None
+                ustate["peak_profit"] = 0.0
+                continue
+
+        user_pos = pos_by_ticket.get(user_ticket)
+        if not user_pos:
+            if not config.PAPER_TRADING:
+                _handle_trade_closed(ustate["last_known_profit"], live_price, "SL/TP", user_id=uid)
+            ustate["state"] = STATE_COOLDOWN
+            ustate["ticket"] = None
+            ustate["peak_profit"] = 0.0
+            continue
+
+        _manage_open_position(user, ustate, user_pos, live_price, atr, rsi)
 
 
 def send_telegram_alert(message: str) -> None:
@@ -764,8 +1027,8 @@ def _tick() -> None:
                     logger.error(f"Failed to execute manual command {command} for user {user_id}: {exc}")
                     update_command_status(cmd_id, "FAILED")
 
-        # ── Synchronize Agent State with Manual Override Trades ──
-        sync_agent_with_manual_trades(user_id)
+    # ── Reconcile ALL active MT5/Paper positions (bot + manual) after startup/ticks ──
+    sync_all_open_positions(active_users)
 
     # ── Session filter ────────────────────────────────────────
     if not trading_session_open():
@@ -819,6 +1082,8 @@ def _tick() -> None:
         try:
             tick = mt5.symbol_info_tick(SYMBOL)
             price = tick.bid if tick else None
+            if price is not None and get_positions():
+                _realtime_manage_positions(active_users, price)
             primary_uid = active_users[0]["user_id"] if active_users else 4
             u_main = _get_user_state(primary_uid)
             stats_main = load_stats(user_id=primary_uid)
@@ -1040,9 +1305,11 @@ def _tick() -> None:
                     closed_pos = cp
                     break
             if closed_pos:
-                _handle_trade_closed(closed_pos.profit, price, "SL hit [paper]", user_id=user_id)
+                reason = getattr(closed_pos, "close_reason", "SL hit [paper]")
+                _handle_trade_closed(closed_pos.profit, price, reason, user_id=user_id)
                 ustate["state"] = STATE_COOLDOWN
                 ustate["ticket"] = None
+                ustate["peak_profit"] = 0.0
 
         # ── User-specific Daily Limits & Cooldown ─────────────
         stats = load_stats(user_id=user_id)
@@ -1069,7 +1336,8 @@ def _tick() -> None:
         elif ustate["state"] in (STATE_LIMIT_REACHED, STATE_DAILY_LOCKED, STATE_PROFIT_LOCKED, STATE_COOLDOWN):
             ustate["state"] = STATE_WAITING
 
-        if is_limit_reached or is_loss_locked or is_profit_locked or cooldown_left > 0:
+        # Only pause new entries on daily limit / profit lock / cooldown; NEVER abandon an active open trade
+        if ustate.get("ticket") is None and (is_limit_reached or is_loss_locked or is_profit_locked or cooldown_left > 0):
             continue
 
         # ── Live PnL check & Stop trailing for active user ────
@@ -1257,66 +1525,9 @@ def _tick() -> None:
                     _handle_trade_closed(ustate["last_known_profit"], price, "SL/TP", user_id=user_id)
                 ustate["state"] = STATE_COOLDOWN
                 ustate["ticket"] = None
+                ustate["peak_profit"] = 0.0
             else:
-                ustate["last_known_profit"] = user_position.profit
-
-                # ── 1. Scale-Out Partial TP: Bank 50% Profit @ 1.0x ATR ──
-                if not ustate.get("partial_tp_done", False):
-                    scale_out_threshold = atr * SCALE_OUT_ATR_MULT * user_position.volume * 100
-                    if user_position.profit >= scale_out_threshold:
-                        half_lot = round(user_position.volume / 2.0, 2)
-                        if half_lot >= 0.01:
-                            partial_pnl = 0.0
-                            if config.PAPER_TRADING:
-                                res = _paper.partial_close_position(user_position.ticket, half_lot, price, "Partial TP 50% [paper]")
-                                if res:
-                                    partial_pnl = res[0]
-                            else:
-                                close_type = mt5.ORDER_TYPE_SELL if user_position.type == mt5.ORDER_TYPE_BUY else mt5.ORDER_TYPE_BUY
-                                req = {
-                                    "action": mt5.TRADE_ACTION_DEAL,
-                                    "position": user_position.ticket,
-                                    "symbol": SYMBOL,
-                                    "volume": half_lot,
-                                    "type": close_type,
-                                    "price": price,
-                                    "deviation": DEVIATION,
-                                    "magic": getattr(user_position, "magic", 123456),
-                                    "comment": f"NUR Partial TP {user_id}",
-                                    "type_time": mt5.ORDER_TIME_GTC,
-                                    "type_filling": mt5.ORDER_FILLING_IOC,
-                                }
-                                res_mt5 = mt5.order_send(req)
-                                if res_mt5 and res_mt5.retcode == mt5.TRADE_RETCODE_DONE:
-                                    partial_pnl = (price - ustate["entry_price"]) * half_lot * 100 if user_position.type == mt5.ORDER_TYPE_BUY else (ustate["entry_price"] - price) * half_lot * 100
-
-                            _handle_trade_closed(partial_pnl, price, "Partial TP 50%", user_id=user_id, is_partial=True, partial_lot=half_lot)
-                            ustate["partial_tp_done"] = True
-
-                            # Instantly move SL on the remaining half volume to Breakeven
-                            entry_price = ustate["entry_price"]
-                            modify_sl(user_position, entry_price)
-                            ustate["breakeven_done"] = True
-                            logger.info(
-                                f"User {user['name']} 🎯 Scale-Out 50% ({half_lot} lots) booked @ {price:.2f} | "
-                                f"Banked profit=+${partial_pnl:.2f} | Remaining {user_position.volume:.2f} lots locked at Breakeven {entry_price:.2f}"
-                            )
-
-                # ── 2. Breakeven Stop Loss: move SL to entry once profit > BREAKEVEN_ATR_MULT × ATR ──
-                if not ustate.get("breakeven_done", False):
-                    breakeven_threshold = atr * BREAKEVEN_ATR_MULT * user_position.volume * 100
-                    if user_position.profit >= breakeven_threshold:
-                        entry_price = ustate["entry_price"]
-                        if user_position.type == mt5.ORDER_TYPE_BUY and (user_position.sl == 0 or user_position.sl < entry_price):
-                            modify_sl(user_position, entry_price)
-                            ustate["breakeven_done"] = True
-                            logger.info(f"User {user['name']} ✅ Breakeven SL moved to entry {entry_price:.2f} (profit={user_position.profit:.2f})")
-                        elif user_position.type == mt5.ORDER_TYPE_SELL and (user_position.sl == 0 or user_position.sl > entry_price):
-                            modify_sl(user_position, entry_price)
-                            ustate["breakeven_done"] = True
-                            logger.info(f"User {user['name']} ✅ Breakeven SL moved to entry {entry_price:.2f} (profit={user_position.profit:.2f})")
-
-                trail_stop_loss(user_position, atr)
+                _manage_open_position(user, ustate, user_position, price, atr, rsi)
 
         elif ustate["state"] == STATE_COOLDOWN:
             if can_trade_again(user_id):
