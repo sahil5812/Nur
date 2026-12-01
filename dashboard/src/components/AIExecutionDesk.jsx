@@ -368,8 +368,8 @@ export default function AIExecutionDesk({ token, engine, stats }) {
             className="radar-val mono" 
             style={{ 
               color: engine?.rsi !== undefined && engine?.rsi !== null 
-                ? (engine.rsi < 36 ? 'var(--red)' : (engine.rsi > 64 ? '#c084fc' : 'var(--green)')) 
-                : 'var(--text-1)' 
+                ? (engine.rsi < 36 ? '#f87171' : (engine.rsi > 64 ? '#c084fc' : '#4ade80')) 
+                : '#f5eedd' 
             }}
           >
             {engine?.rsi !== undefined && engine?.rsi !== null ? Number(engine.rsi).toFixed(1) : '—'}
@@ -378,7 +378,7 @@ export default function AIExecutionDesk({ token, engine, stats }) {
 
         <div className="radar-cell">
           <div className="radar-label">Regime</div>
-          <div className="radar-val" style={{ color: 'var(--text-1)' }}>
+          <div className="radar-val" style={{ color: '#f5eedd' }}>
             {regime}
           </div>
         </div>
