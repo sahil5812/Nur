@@ -226,7 +226,7 @@ def _lazy_init():
     COOLDOWN_SECONDS    = config.COOLDOWN_SECONDS
     DEVIATION           = 20
     EMA_MIN_BUFFER      = 1.0       # legacy, kept for backward compat
-    PULLBACK_ATR_MULT   = 2.5       # tightened from 3.0 to keep pullback zone closer to EMA
+    PULLBACK_ATR_MULT   = 1.8       # require genuine pullback near EMA (< 1.8x ATR) instead of mid-air entries
     ATR_MULTIPLIER      = 0.20      # relaxed from 0.5 to allow bounce execution near EMA
     TRAIL_ATR_MULT      = 1.2
     SL_ATR_MULT         = 2.2       # Upgraded from 1.8 to 2.2 for breathing room against M1 Gold noise
@@ -305,7 +305,7 @@ def _update_pullback_state(
     ts = time.time() if now_ts is None else now_ts
     safe_atr = max(float(atr), 0.1)
     gap = abs(price - ema)
-    pb_mult = PULLBACK_ATR_MULT if PULLBACK_ATR_MULT is not None else 2.5
+    pb_mult = PULLBACK_ATR_MULT if PULLBACK_ATR_MULT is not None else 1.8
     pb_buffer = safe_atr * pb_mult
 
     h4_aligned_bull = (h4_trend != TREND_BEARISH) if require_h4 else True
@@ -357,8 +357,9 @@ def _passes_entry_action_filters(
     prev_close: float,
     rsi_slope_5: float,
     last_loss_price: float = 0.0,
+    live_price: float | None = None,
 ) -> tuple[bool, str]:
-    """Validate structural distance, M1 candle confirmation, momentum, and anti-chop before scoring."""
+    """Validate structural distance, M1 candle confirmation, live tick momentum, and anti-chop."""
     safe_atr = max(float(atr), 0.1)
     gap = abs(price - ema)
     atr_mult = ATR_MULTIPLIER if ATR_MULTIPLIER is not None else 0.20
@@ -377,11 +378,15 @@ def _passes_entry_action_filters(
     if direction == "BUY":
         if not (price > candle_open and price > prev_close):
             return False, "M1 candle not bullish/breaking higher"
+        if live_price is not None and (live_price <= ema or live_price < price - safe_atr * 0.15):
+            return False, f"live tick reversing ({live_price:.2f} < {price:.2f})"
         if rsi_slope_5 < -2.0:
             return False, f"RSI momentum falling ({rsi_slope_5:.1f})"
     else:
         if not (price < candle_open and price < prev_close):
             return False, "M1 candle not bearish/breaking lower"
+        if live_price is not None and (live_price >= ema or live_price > price + safe_atr * 0.15):
+            return False, f"live tick reversing ({live_price:.2f} > {price:.2f})"
         if rsi_slope_5 > 2.0:
             return False, f"RSI momentum rising ({rsi_slope_5:+.1f})"
 
@@ -1593,9 +1598,10 @@ def _tick() -> None:
             if cand_dir and ustate["pullback_seen"] and (rl_action == cand_dir or rl_degenerate):
                 candle_open = float(last_closed["open"])
                 prev_close = float(closes[-3]) if len(closes) >= 3 else price
+                live_px = (tick.ask if cand_dir == "BUY" else tick.bid) if tick else None
                 filter_ok, filter_reason = _passes_entry_action_filters(
                     cand_dir, price, ema, atr, candle_open, prev_close,
-                    rsi_slope_5_val, ustate.get("last_loss_price", 0.0),
+                    rsi_slope_5_val, ustate.get("last_loss_price", 0.0), live_price=live_px,
                 )
                 if not filter_ok:
                     logger.debug(f"User {user['name']} {cand_dir} skipped: {filter_reason}")

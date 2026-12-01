@@ -30,13 +30,21 @@ def test_pullback_expiry_and_overextension_guard():
     ustate = {"pullback_seen": False, "pullback_time": None, "pullback_dir": be.TREND_NONE}
     t0 = 1_700_000_000.0
 
-    # 1. Spot valid pullback near EMA
+    # 1. Spot valid pullback near EMA (within 1.8x ATR)
     setup = be._update_pullback_state(
-        ustate, "Test", price=3653.91, ema=3651.26, atr=1.30,
+        ustate, "Test", price=3653.40, ema=3651.26, atr=1.30,
         h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BEARISH, require_h4=False, now_ts=t0,
     )
     assert setup == be.TREND_BULLISH
     assert ustate["pullback_seen"] is True
+
+    # 1b. Mid-air gap (> 1.8x ATR, like 18:34 gap=5.21 @ ATR=2.52) must NOT arm pullback
+    ustate_midair = {"pullback_seen": False, "pullback_time": None, "pullback_dir": be.TREND_NONE}
+    be._update_pullback_state(
+        ustate_midair, "Test", price=3666.23, ema=3661.01, atr=2.52,
+        h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BEARISH, require_h4=False, now_ts=t0,
+    )
+    assert ustate_midair["pullback_seen"] is False
 
     # 2. Stale 28-min runaway (17:02 bug: gap=12.60) MUST reset pullback_seen
     be._update_pullback_state(
@@ -132,4 +140,15 @@ def test_trail_stop_loss_does_not_shrink_initial_sl_before_arming(monkeypatch):
     be.trail_stop_loss(pos, atr=1.5, entry_price=3658.83)
     assert len(modified) == 1
     assert modified[0] > 3658.83 + be.BE_CUSHION_MIN
+
+
+def test_live_tick_reversal_blocks_falling_knife():
+    # Reject 18:34-style entry when closed bar=3666.23 but live tick already dumped to 3665.79
+    ok, reason = be._passes_entry_action_filters(
+        "BUY", price=3666.23, ema=3661.01, atr=2.52,
+        candle_open=3665.50, prev_close=3665.80, rsi_slope_5=3.0, live_price=3665.79,
+    )
+    assert ok is False
+    assert "reversing" in reason
+
 
