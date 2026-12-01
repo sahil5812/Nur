@@ -13,6 +13,7 @@ import TopMetricStrip from './components/TopMetricStrip';
 import MainChartPanel from './components/MainChartPanel';
 import AIExecutionDesk from './components/AIExecutionDesk';
 import TerminalDock from './components/TerminalDock';
+import OrderHistoryDrawer from './components/OrderHistoryDrawer';
 import ErrorBoundary from './components/ErrorBoundary';
 import { getActiveAccount, getSavedAccounts, switchAccount, removeAccount, addNewAccount, autoRefreshToken } from './utils/auth';
 import { getApiBase } from './config';
@@ -30,6 +31,7 @@ function DashboardView() {
   const [token, setToken] = useState(getActiveAccount()?.token || '');
   const [accounts, setAccounts] = useState(getSavedAccounts());
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [orderHistoryOpen, setOrderHistoryOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
 
   // WebSocket Live data hook accepts token as dynamic dependency
@@ -119,6 +121,16 @@ function DashboardView() {
         onRemove={handleRemoveAccount}
         onSignOut={handleSignOut}
         onSignOutAll={handleSignOutAll}
+        onToggleOrderHistory={() => setOrderHistoryOpen(prev => !prev)}
+      />
+
+      {/* ── Slide-Over Order History Drawer ── */}
+      <OrderHistoryDrawer
+        open={orderHistoryOpen}
+        onClose={() => setOrderHistoryOpen(false)}
+        token={token}
+        currency={stats?.currency || 'INR'}
+        fallbackTrades={data?.trades ?? []}
       />
 
       {/* ── Institutional Ticker Ribbon ── */}

@@ -13,7 +13,8 @@ export default function Header({
   onAdd,
   onRemove,
   onSignOut,
-  onSignOutAll
+  onSignOutAll,
+  onToggleOrderHistory
 }) {
   const running = engine?.state !== undefined;
   const spotPrice = engine?.last_close ? Number(engine.last_close).toFixed(2) : '4050.20';
@@ -67,11 +68,25 @@ export default function Header({
 
   return (
     <header className="header">
-      {/* ── Left: Brand & Instrument Ticker ── */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+      {/* ── Left: Brand, Hamburger Order History & Instrument Ticker ── */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
         <div className="header-logo">
           <span>Nur</span> Terminal
         </div>
+
+        <button
+          type="button"
+          className="hamburger-menu-btn"
+          onClick={onToggleOrderHistory}
+          title="Open Order History"
+          aria-label="Open Order History"
+        >
+          <span className="hamburger-lines">
+            <span />
+            <span />
+            <span />
+          </span>
+        </button>
 
         <div className="instrument-ticker-badge">
           <span className="inst-symbol">XAU/USD</span>

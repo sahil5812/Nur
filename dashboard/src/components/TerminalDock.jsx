@@ -7,6 +7,11 @@ export default function TerminalDock({ trades = [], analyticsData, engine, loadi
 
   const currency = stats?.currency || 'INR';
   const closedTrades = trades.filter(t => t.exit_time !== null && t.exit_time !== undefined);
+  const todayKey = new Date().toDateString();
+  const todayTrades = closedTrades.filter(t => {
+    const d = new Date(t.exit_time);
+    return !isNaN(d.getTime()) && d.toDateString() === todayKey;
+  });
   const summary = analyticsData?.summary;
   const bySession = analyticsData?.by_session ?? {};
 
@@ -26,7 +31,7 @@ export default function TerminalDock({ trades = [], analyticsData, engine, loadi
             className={`dock-tab-btn ${activeTab === 'history' ? 'active' : ''}`}
             onClick={() => setActiveTab('history')}
           >
-            Order History ({closedTrades.length})
+            Today History ({todayTrades.length})
           </button>
 
           <button
@@ -51,12 +56,12 @@ export default function TerminalDock({ trades = [], analyticsData, engine, loadi
         </div>
       </div>
 
-      {/* ── Tab 1: Order History ── */}
+      {/* ── Tab 1: Today History ── */}
       {activeTab === 'history' && (
         <div className="dock-content">
-          {closedTrades.length === 0 ? (
+          {todayTrades.length === 0 ? (
             <div className="dock-empty-state">
-              <span className="empty-sub">No completed trades recorded yet · Engine is actively monitoring live M1 candles.</span>
+              <span className="empty-sub">No trades completed today yet · Open Order History (☰) beside Nur Terminal for past orders.</span>
             </div>
           ) : (
             <div style={{ overflowX: 'auto' }}>
@@ -69,27 +74,30 @@ export default function TerminalDock({ trades = [], analyticsData, engine, loadi
                     <th>Volume</th>
                     <th>Entry</th>
                     <th>Exit</th>
+                    <th>Reason</th>
                     <th style={{ textAlign: 'right' }}>Net P&L</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {closedTrades.slice(0, 15).map((t, idx) => {
+                  {todayTrades.slice(0, 20).map((t, idx) => {
                     const pnl = t.pnl ?? 0;
-                    const isBuy = t.action === 'BUY' || t.type === 0;
+                    const sideStr = (t.direction || t.action || (t.type === 0 ? 'BUY' : 'SELL')).toUpperCase();
+                    const isBuy = sideStr === 'BUY';
                     return (
-                      <tr key={t.ticket || idx}>
+                      <tr key={t.id || t.ticket || idx}>
                         <td className="mono" style={{ color: 'var(--text-3)' }}>
                           {t.exit_time ? new Date(t.exit_time).toLocaleTimeString() : '—'}
                         </td>
-                        <td className="mono">#{t.ticket || (1000 + idx)}</td>
+                        <td className="mono">#{t.ticket || t.id || (1000 + idx)}</td>
                         <td>
                           <span className={`side-tag ${isBuy ? 'buy' : 'sell'}`}>
                             {isBuy ? 'Buy' : 'Sell'}
                           </span>
                         </td>
-                        <td className="mono">{t.lot_size || t.volume || '0.01'}</td>
+                        <td className="mono">{t.lot || t.lot_size || t.volume || '0.01'}</td>
                         <td className="mono">${Number(t.entry_price || t.price_open || 0).toFixed(2)}</td>
                         <td className="mono">${Number(t.exit_price || t.price_close || 0).toFixed(2)}</td>
+                        <td style={{ fontSize: 11, color: 'var(--text-2)' }}>{t.exit_reason || '—'}</td>
                         <td className={`mono ${pnl >= 0 ? 'positive' : 'negative'}`} style={{ textAlign: 'right', fontWeight: 500 }}>
                           {formatCurrency(pnl, currency, true)}
                         </td>
