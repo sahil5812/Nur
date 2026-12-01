@@ -83,21 +83,28 @@ _rf_filter = None
 
 # ─── Constants (set after config loads) ───────────────────────
 SYMBOL = SLEEP_TIME = COOLDOWN_SECONDS = DEVIATION = None
-EMA_MIN_BUFFER = ATR_MULTIPLIER = TRAIL_ATR_MULT = SL_ATR_MULT = PULLBACK_ATR_MULT = None
+EMA_MIN_BUFFER = ATR_MULTIPLIER = TRAIL_ATR_MULT = PULLBACK_ATR_MULT = None
+SL_ATR_MULT = 2.2
+MIN_SL_POINTS = 3.20
 RISK_PERCENT = DAILY_LOSS_LIMIT = DAILY_PROFIT_TARGET = None
 MAX_TRADES_PER_DAY = MIN_SCORE = EMA_PERIOD = ATR_PERIOD = None
-M1_TF = H1_TF = H4_TF = None
+M1_TF = M5_TF = H1_TF = H4_TF = None
 REQUIRE_H4_ALIGNMENT = None
 
-# Loss protection, Scale-Out, TP, Peak Lock & RSI guard
+# Loss protection, Scale-Out, TP, Peak Lock, Pullback & RSI/RL guards
 LOSS_LOCK_EXPIRE_HOURS = 24
-RSI_OVERSOLD_BLOCK  = 26.0   # Block SELL entries when RSI is below this (market already exhausted)
-RSI_OVERBOUGHT_BLOCK = 74.0  # Block BUY entries when RSI is above this (market already exhausted)
-BREAKEVEN_ATR_MULT  = 0.5    # Move SL to entry price once profit exceeds this × ATR
-SCALE_OUT_ATR_MULT  = 1.0    # Bank 50% partial profit once gain reaches this × ATR
-TP_ATR_MULT         = 8.0    # Safety hard Take-Profit target (8× ATR windfall cap)
-PEAK_LOCK_ARM_ATR   = 2.5    # Arm peak-profit protection once gain reaches 2.5× ATR
-PEAK_LOCK_KEEP_RATIO = 0.72  # Book 100% profit if floating profit retraces >28% from peak
+RSI_OVERSOLD_BLOCK   = 26.0   # Block SELL entries when RSI is below this (market already exhausted)
+RSI_OVERBOUGHT_BLOCK = 74.0   # Block BUY entries when RSI is above this (market already exhausted)
+BREAKEVEN_ATR_MULT   = 1.20   # Wait past Partial TP (1.0x ATR) before BE so M1 noise doesn't choke winners
+BE_CUSHION_MIN       = 0.25   # Lock at least $0.25 past entry when BE arms to prevent spread/slippage loss
+SCALE_OUT_ATR_MULT   = 1.0    # Bank 50% partial profit once gain reaches this × ATR
+TP_ATR_MULT          = 8.0    # Safety hard Take-Profit target (8× ATR windfall cap)
+PEAK_LOCK_ARM_ATR    = 2.5    # Arm peak-profit protection once gain reaches 2.5× ATR
+PEAK_LOCK_KEEP_RATIO = 0.72   # Book 100% profit if floating profit retraces >28% from peak
+MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
+MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from EMA
+MAX_ENTRY_EMA_ATR     = 2.6   # Block chasing overextended candles >2.6× ATR from M1 EMA200
+MIN_RL_EDGE_CONF      = 0.55  # Ignore near-uniform PPO coin-flips (~0.37) when boosting conviction/RF
 
 _last_rt_manage_ts = 0.0
 
@@ -118,9 +125,9 @@ def _lazy_init():
     global detect_regime, get_threshold, REGIME_LABELS, is_news_window
     global logger, trade_log
     global _paper, _rl_agent, _rf_filter
-    global SYMBOL, M1_TF, H1_TF, H4_TF, EMA_PERIOD, ATR_PERIOD
+    global SYMBOL, M1_TF, M5_TF, H1_TF, H4_TF, EMA_PERIOD, ATR_PERIOD
     global SLEEP_TIME, COOLDOWN_SECONDS, DEVIATION
-    global EMA_MIN_BUFFER, ATR_MULTIPLIER, TRAIL_ATR_MULT, SL_ATR_MULT, PULLBACK_ATR_MULT
+    global EMA_MIN_BUFFER, ATR_MULTIPLIER, TRAIL_ATR_MULT, SL_ATR_MULT, MIN_SL_POINTS, PULLBACK_ATR_MULT
     global RISK_PERCENT, DAILY_LOSS_LIMIT, DAILY_PROFIT_TARGET
     global MAX_TRADES_PER_DAY, MIN_SCORE
 
@@ -210,6 +217,7 @@ def _lazy_init():
     except Exception:
         pass
     M1_TF        = mt5.TIMEFRAME_M1
+    M5_TF        = mt5.TIMEFRAME_M5
     H1_TF        = mt5.TIMEFRAME_H1
     H4_TF        = mt5.TIMEFRAME_H4
     EMA_PERIOD   = config.EMA_PERIOD
@@ -218,10 +226,11 @@ def _lazy_init():
     COOLDOWN_SECONDS    = config.COOLDOWN_SECONDS
     DEVIATION           = 20
     EMA_MIN_BUFFER      = 1.0       # legacy, kept for backward compat
-    PULLBACK_ATR_MULT   = 3.0       # pullback detected when gap < atr * this
+    PULLBACK_ATR_MULT   = 2.5       # tightened from 3.0 to keep pullback zone closer to EMA
     ATR_MULTIPLIER      = 0.20      # relaxed from 0.5 to allow bounce execution near EMA
     TRAIL_ATR_MULT      = 1.2
-    SL_ATR_MULT         = 1.8       # Upgraded from 1.5 to 1.8 for breathing room against M1 Gold noise
+    SL_ATR_MULT         = 2.2       # Upgraded from 1.8 to 2.2 for breathing room against M1 Gold noise
+    MIN_SL_POINTS       = 3.20      # Minimum $3.20 SL floor so low-ATR M1 wicks do not snipe entries
     RISK_PERCENT        = config.RISK_PERCENT
     DAILY_LOSS_LIMIT    = config.DAILY_LOSS_LIMIT
     DAILY_PROFIT_TARGET = config.DAILY_PROFIT_TARGET
@@ -244,6 +253,8 @@ def _get_user_state(user_id: int) -> dict:
             "state": STATE_WAITING,
             "trend": TREND_NONE,
             "pullback_seen": False,
+            "pullback_time": None,
+            "pullback_dir": TREND_NONE,
             "last_trade_time": None,
             "last_known_profit": 0.0,
             "entry_price": 0.0,
@@ -261,6 +272,120 @@ def _get_user_state(user_id: int) -> dict:
             "last_trade_pnl": 0.0,
         }
     return _user_states[user_id]
+
+
+def _compute_sl_distance(atr: float) -> float:
+    """Return initial SL distance in price points, respecting MIN_SL_POINTS floor."""
+    sl_mult = SL_ATR_MULT if SL_ATR_MULT is not None else 2.2
+    return max(float(atr) * float(sl_mult), float(MIN_SL_POINTS))
+
+
+def _compute_breakeven_sl(order_type: int, entry_price: float, safe_atr: float, current_price: float) -> float:
+    """Return cushioned breakeven SL slightly in profit so spread/slippage cannot turn BE into a loss."""
+    cushion = max(BE_CUSHION_MIN, safe_atr * 0.12)
+    if order_type == 0:  # BUY (mt5.ORDER_TYPE_BUY == 0)
+        cushioned = round(entry_price + cushion, 2)
+        return cushioned if current_price > cushioned + 0.10 else round(entry_price, 2)
+    cushioned = round(entry_price - cushion, 2)
+    return cushioned if current_price < cushioned - 0.10 else round(entry_price, 2)
+
+
+def _update_pullback_state(
+    ustate: dict,
+    user_name: str,
+    price: float,
+    ema: float,
+    atr: float,
+    h1_trend: str,
+    h4_trend: str,
+    require_h4: bool = False,
+    now_ts: float | None = None,
+) -> str:
+    """Refresh, spot, or expire pullback_seen so stale setups never chase overextended tops/bottoms."""
+    ts = time.time() if now_ts is None else now_ts
+    safe_atr = max(float(atr), 0.1)
+    gap = abs(price - ema)
+    pb_mult = PULLBACK_ATR_MULT if PULLBACK_ATR_MULT is not None else 2.5
+    pb_buffer = safe_atr * pb_mult
+
+    h4_aligned_bull = (h4_trend != TREND_BEARISH) if require_h4 else True
+    h4_aligned_bear = (h4_trend != TREND_BULLISH) if require_h4 else True
+    if h1_trend == TREND_BULLISH and h4_aligned_bull:
+        setup_dir = TREND_BULLISH
+    elif h1_trend == TREND_BEARISH and h4_aligned_bear:
+        setup_dir = TREND_BEARISH
+    else:
+        setup_dir = TREND_NONE
+
+    if ustate.get("pullback_seen"):
+        pb_dir = ustate.get("pullback_dir")
+        pb_ts = ustate.get("pullback_time")
+        reset_reason = None
+        if setup_dir == TREND_NONE or pb_dir not in (None, TREND_NONE, setup_dir):
+            reset_reason = "trends misaligned"
+        elif gap > safe_atr * MAX_PULLBACK_HOLD_ATR:
+            reset_reason = f"price ran away from EMA (gap={gap:.2f} > {safe_atr * MAX_PULLBACK_HOLD_ATR:.2f})"
+        elif pb_ts is not None and (ts - pb_ts) > MAX_PULLBACK_AGE_SECS:
+            reset_reason = f"stale pullback expired ({int(ts - pb_ts)}s > {MAX_PULLBACK_AGE_SECS}s)"
+        if reset_reason:
+            if logger:
+                logger.info(f"User {user_name} pullback reset ({reset_reason}).")
+            ustate["pullback_seen"] = False
+            ustate["pullback_time"] = None
+            ustate["pullback_dir"] = TREND_NONE
+
+    if setup_dir != TREND_NONE and gap < pb_buffer:
+        if not ustate.get("pullback_seen"):
+            ustate["pullback_seen"] = True
+            ustate["pullback_time"] = ts
+            ustate["pullback_dir"] = setup_dir
+            side_label = "Bullish" if setup_dir == TREND_BULLISH else "Bearish"
+            if logger:
+                logger.info(f"User {user_name} pullback spotted on M1 ({side_label} Setup) | gap={gap:.2f} < buffer={pb_buffer:.2f}")
+        else:
+            ustate["pullback_time"] = ts
+
+    return setup_dir
+
+
+def _passes_entry_action_filters(
+    direction: str,
+    price: float,
+    ema: float,
+    atr: float,
+    candle_open: float,
+    prev_close: float,
+    rsi_slope_5: float,
+    last_loss_price: float = 0.0,
+) -> tuple[bool, str]:
+    """Validate structural distance, M1 candle confirmation, momentum, and anti-chop before scoring."""
+    safe_atr = max(float(atr), 0.1)
+    gap = abs(price - ema)
+    atr_mult = ATR_MULTIPLIER if ATR_MULTIPLIER is not None else 0.20
+
+    if direction == "BUY" and price <= ema:
+        return False, "below EMA"
+    if direction == "SELL" and price >= ema:
+        return False, "above EMA"
+    if gap < safe_atr * atr_mult:
+        return False, f"consolidation (gap={gap:.2f})"
+    if gap > safe_atr * MAX_ENTRY_EMA_ATR:
+        return False, f"overextended (gap={gap:.2f} > {safe_atr * MAX_ENTRY_EMA_ATR:.2f})"
+    if last_loss_price > 0 and abs(price - last_loss_price) < (safe_atr * 0.5):
+        return False, "anti-chop level"
+
+    if direction == "BUY":
+        if not (price > candle_open and price > prev_close):
+            return False, "M1 candle not bullish/breaking higher"
+        if rsi_slope_5 < -2.0:
+            return False, f"RSI momentum falling ({rsi_slope_5:.1f})"
+    else:
+        if not (price < candle_open and price < prev_close):
+            return False, "M1 candle not bearish/breaking lower"
+        if rsi_slope_5 > 2.0:
+            return False, f"RSI momentum rising ({rsi_slope_5:+.1f})"
+
+    return True, "ok"
 
 
 def can_trade_again(user_id: int = 1) -> bool:
@@ -306,7 +431,7 @@ def calculate_lot(
         return 0.01
     balance     = account.balance
     risk_amount = balance * (RISK_PERCENT / 100) * risk_multiplier
-    sl_distance = atr * SL_ATR_MULT
+    sl_distance = _compute_sl_distance(atr)
     base_lot    = risk_amount / (sl_distance * 100)
     multiplier  = 1.40 if score >= 95 else 1.25 if score >= 85 else 1.00 if score >= 75 else 0.75
 
@@ -347,8 +472,9 @@ def send_order(
         logger.warning(f"send_order for user {user_id}: no tick data")
         return False
 
+    sl_dist = _compute_sl_distance(atr)
     price = tick.ask if order_type == mt5.ORDER_TYPE_BUY else tick.bid
-    sl    = price - atr * SL_ATR_MULT if order_type == mt5.ORDER_TYPE_BUY else price + atr * SL_ATR_MULT
+    sl    = price - sl_dist if order_type == mt5.ORDER_TYPE_BUY else price + sl_dist
     tp    = price + atr * TP_ATR_MULT if order_type == mt5.ORDER_TYPE_BUY else price - atr * TP_ATR_MULT
     lot   = calculate_lot(
         atr, score, user_id=user_id, risk_multiplier=risk_multiplier, conviction=conviction, rf_prob=rf_prob
@@ -790,7 +916,8 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
 
                 _handle_trade_closed(partial_pnl, price, "Partial TP 50%", user_id=user_id, is_partial=True, partial_lot=half_lot)
                 ustate["partial_tp_done"] = True
-                modify_sl(user_position, entry_price)
+                be_sl = _compute_breakeven_sl(user_position.type, entry_price, safe_atr, price)
+                modify_sl(user_position, be_sl)
                 ustate["breakeven_done"] = True
                 # Scale peak_profit down to remaining open volume so Peak Profit Lock
                 # compares remaining lots fairly instead of against pre-scale-out peak
@@ -803,27 +930,25 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
                     _paper._save_state()
                 logger.info(
                     f"User {user['name']} 🎯 Scale-Out 50% ({half_lot} lots) booked @ {price:.2f} | "
-                    f"Banked profit=+${partial_pnl:.2f} | Remaining {user_position.volume:.2f} lots locked at Breakeven {entry_price:.2f}"
+                    f"Banked profit=+${partial_pnl:.2f} | Remaining {user_position.volume:.2f} lots locked at Breakeven {be_sl:.2f}"
                 )
 
-    # ── 3. Breakeven Stop Loss: move SL to entry once profit > BREAKEVEN_ATR_MULT × ATR ──
+    # ── 3. Breakeven Stop Loss: move SL past entry with cushion once gain > BREAKEVEN_ATR_MULT × ATR ──
     if not ustate.get("breakeven_done", False):
         breakeven_threshold = safe_atr * BREAKEVEN_ATR_MULT * user_position.volume * 100.0
         if user_position.profit >= breakeven_threshold:
-            if user_position.type == mt5.ORDER_TYPE_BUY and (user_position.sl == 0 or user_position.sl < entry_price):
-                modify_sl(user_position, entry_price)
+            be_sl = _compute_breakeven_sl(user_position.type, entry_price, safe_atr, price)
+            should_move = (
+                (user_position.type == mt5.ORDER_TYPE_BUY and (user_position.sl == 0 or user_position.sl < be_sl))
+                or (user_position.type == mt5.ORDER_TYPE_SELL and (user_position.sl == 0 or user_position.sl > be_sl))
+            )
+            if should_move:
+                modify_sl(user_position, be_sl)
                 ustate["breakeven_done"] = True
                 if config.PAPER_TRADING:
                     user_position.breakeven_done = True
                     _paper._save_state()
-                logger.info(f"User {user['name']} ✅ Breakeven SL moved to entry {entry_price:.2f} (profit={user_position.profit:.2f})")
-            elif user_position.type == mt5.ORDER_TYPE_SELL and (user_position.sl == 0 or user_position.sl > entry_price):
-                modify_sl(user_position, entry_price)
-                ustate["breakeven_done"] = True
-                if config.PAPER_TRADING:
-                    user_position.breakeven_done = True
-                    _paper._save_state()
-                logger.info(f"User {user['name']} ✅ Breakeven SL moved to entry {entry_price:.2f} (profit={user_position.profit:.2f})")
+                logger.info(f"User {user['name']} ✅ Breakeven SL locked at {be_sl:.2f} (entry={entry_price:.2f}, profit={user_position.profit:.2f})")
 
     # ── 4. Dynamic Tiered Trailing Stop Loss ──
     trail_stop_loss(user_position, safe_atr, entry_price=entry_price)
@@ -1141,8 +1266,9 @@ def _tick() -> None:
     last_candle_time = last_closed["time"]
     tick = mt5.symbol_info_tick(SYMBOL)
 
-    # ── Fetch full M1 + H1 + H4 data only when a new candle closed ──
+    # ── Fetch full M1 + M5 + H1 + H4 data only when a new candle closed ──
     m1_rates = mt5.copy_rates_from_pos(SYMBOL, M1_TF, 0, EMA_PERIOD + ATR_PERIOD + 40)
+    m5_rates = mt5.copy_rates_from_pos(SYMBOL, M5_TF, 0, EMA_PERIOD + 3) if M5_TF is not None else None
     h1_rates = mt5.copy_rates_from_pos(SYMBOL, H1_TF, 0, EMA_PERIOD + 3)
     h4_rates = mt5.copy_rates_from_pos(SYMBOL, H4_TF, 0, EMA_PERIOD + 3)
 
@@ -1166,6 +1292,12 @@ def _tick() -> None:
     ]
     atr = sum(atr_vals) / ATR_PERIOD
     globals()["_current_atr"] = atr
+
+    # ── M5 structure (aligned with RF training z_m5) ───────────
+    m5_ema = None
+    if m5_rates is not None and len(m5_rates) >= EMA_PERIOD + 3:
+        m5_closes = [r["close"] for r in m5_rates]
+        m5_ema = calculate_ema(m5_closes[-EMA_PERIOD:], EMA_PERIOD)
 
     # ── H1 trend ──────────────────────────────────────────────
     h1_closes = [r["close"] for r in h1_rates]
@@ -1241,11 +1373,17 @@ def _tick() -> None:
     safe_atr = max(atr, 0.1)
     z_m1_val = (price - ema) / safe_atr
     z_h1_val = (price - h1_ema) / safe_atr if 'h1_ema' in locals() and h1_ema else (1.0 if h1_trend == TREND_BULLISH else -1.0)
-    z_m5_val = (price - h4_ema) / safe_atr if 'h4_ema' in locals() and h4_ema else (1.0 if h4_trend == TREND_BULLISH else -1.0)
+    if m5_ema is not None:
+        z_m5_val = (price - m5_ema) / safe_atr
+    elif 'h4_ema' in locals() and h4_ema:
+        z_m5_val = (price - h4_ema) / safe_atr
+    else:
+        z_m5_val = 1.0 if h1_trend == TREND_BULLISH else -1.0
     z_align_val = min(abs(z_h1_val), abs(z_m5_val)) * (1.0 if (z_h1_val * z_m5_val) > 0 else -1.0)
 
     spread_diff = (tick.ask - tick.bid) if (tick and getattr(tick, 'ask', None) and getattr(tick, 'bid', None)) else 0.2
-    spread_ratio_val = float(spread_diff / safe_atr)
+    # Convert $ spread to XAUUSD points (*100) to match historical CSV units used in RF training
+    spread_ratio_val = float((spread_diff * 100.0) / safe_atr)
 
     realized_vol_20_val = 0.0
     if len(closes) >= 21:
@@ -1257,7 +1395,8 @@ def _tick() -> None:
     rsi_slope_5_val = 0.0
     if len(closes) >= 20:
         rsi_prev5 = calculate_rsi(closes[:-5], period=14)
-        rsi_slope_5_val = float((rsi - rsi_prev5) / 5.0)
+        # Keep raw 5-bar RSI delta (not /5) to match RF training compute_technical_series
+        rsi_slope_5_val = float(rsi - rsi_prev5)
 
     # ── RF Meta-Filter Baseline Prediction & Alignment ────────
     _current_rf_prob = 0.55
@@ -1372,26 +1511,11 @@ def _tick() -> None:
             if not can_trade_again(user_id):
                 continue
 
-            # ── 1. Pullback Detection (Technical Setup Phase) ──
-            _gap = abs(price - ema)
-            _pb_buffer = atr * PULLBACK_ATR_MULT
-            h4_aligned_bull = (h4_trend != TREND_BEARISH) if REQUIRE_H4_ALIGNMENT else True
-            h4_aligned_bear = (h4_trend != TREND_BULLISH) if REQUIRE_H4_ALIGNMENT else True
-
-            if h1_trend == TREND_BULLISH and h4_aligned_bull:
-                if _gap < _pb_buffer:
-                    if not ustate["pullback_seen"]:
-                        ustate["pullback_seen"] = True
-                        logger.info(f"User {user['name']} pullback spotted on M1 (Bullish Setup) | gap={_gap:.2f} < buffer={_pb_buffer:.2f}")
-            elif h1_trend == TREND_BEARISH and h4_aligned_bear:
-                if _gap < _pb_buffer:
-                    if not ustate["pullback_seen"]:
-                        ustate["pullback_seen"] = True
-                        logger.info(f"User {user['name']} pullback spotted on M1 (Bearish Setup) | gap={_gap:.2f} < buffer={_pb_buffer:.2f}")
-            else:
-                if ustate["pullback_seen"]:
-                    logger.info(f"User {user['name']} trends misaligned, resetting pullback tracker.")
-                    ustate["pullback_seen"] = False
+            # ── 1. Pullback Detection & Freshness Expiry ──
+            setup_dir = _update_pullback_state(
+                ustate, user["name"], price, ema, atr, h1_trend, h4_trend,
+                require_h4=bool(REQUIRE_H4_ALIGNMENT),
+            )
 
             # ── 2. RL Inference and Veto ──
             _pos_code = 0  # flat
@@ -1449,80 +1573,53 @@ def _tick() -> None:
                 logger.debug(f"User {user['name']} RSI={rsi:.1f} > {RSI_OVERBOUGHT_BLOCK} — BUY blocked (overbought)")
                 continue
 
-            # ── 4. Trade Entry Triggers (Execution Phase) ──
-            if h1_trend == TREND_BULLISH and h4_aligned_bull and (rl_action == "BUY" or rl_degenerate):
-                if ustate["pullback_seen"] and price > ema:
-                    # Apply consolidation filter here to block trade entry only, not pullback detection
-                    if abs(price - ema) < atr * ATR_MULTIPLIER:
-                        continue
-                    # Anti-chop price memory guard: don't re-enter at the exact same level after a loss
-                    last_loss_p = ustate.get("last_loss_price", 0.0)
-                    if last_loss_p > 0 and abs(price - last_loss_p) < (atr * 0.5):
-                        continue
-                    score, reasons = calculate_score(
-                        True, ustate["pullback_seen"], atr, price, ema, True,
-                        rsi=rsi, macd_line=macd_l, macd_signal=macd_s, direction="BUY"
-                    )
-                    min_req_score = max(int(getattr(config, "MIN_SCORE_TO_TRADE", 75)), regime_score_threshold)
-                    # Moderated risk if trading counter to the 33-day H4 macro EMA
-                    effective_risk_mult = risk_multiplier * (0.75 if h4_trend == TREND_BEARISH else 1.0)
-                    logger.info(f"User {user['name']} BUY score={score}/{min_req_score} | h4={h4_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
-                    if score >= min_req_score:
-                        # ── Random Forest Meta-Filter Evaluation ──
-                        rf_prob = 0.50
-                        if _rf_filter is not None and getattr(_rf_filter, "is_fitted", False):
-                            rf_threshold = 0.38 if (score >= 85 and not rl_degenerate) else 0.42
-                            rf_ok, rf_prob, rf_reason = _rf_filter.evaluate_trade("BUY", _rl_state, min_prob_override=rf_threshold)
-                            if not rf_ok:
-                                logger.warning(f"User {user['name']} {rf_reason}")
-                                continue
-                            logger.info(f"User {user['name']} {rf_reason}")
+            # ── 4. Unified Trade Entry Execution (BUY & SELL) ──
+            cand_dir = "BUY" if setup_dir == TREND_BULLISH else ("SELL" if setup_dir == TREND_BEARISH else None)
+            if cand_dir and ustate["pullback_seen"] and (rl_action == cand_dir or rl_degenerate):
+                candle_open = float(last_closed["open"])
+                prev_close = float(closes[-3]) if len(closes) >= 3 else price
+                filter_ok, filter_reason = _passes_entry_action_filters(
+                    cand_dir, price, ema, atr, candle_open, prev_close,
+                    rsi_slope_5_val, ustate.get("last_loss_price", 0.0),
+                )
+                if not filter_ok:
+                    logger.debug(f"User {user['name']} {cand_dir} skipped: {filter_reason}")
+                    continue
 
-                        base_conv = float(rl_conf.get("BUY", 1.0)) if not rl_degenerate else 1.0
-                        buy_conviction = max(base_conv, float(rf_prob * 1.5))
-                        if send_order(user_id, effective_risk_mult, mt5.ORDER_TYPE_BUY, atr, score, conviction=buy_conviction, rf_prob=rf_prob):
-                            ustate["state"] = STATE_IN_TRADE
-                            ustate["trend"] = TREND_BULLISH
-                            ustate["pullback_seen"] = False
-                            ustate["breakeven_done"] = False
-                            ustate["partial_tp_done"] = False
+                score, reasons = calculate_score(
+                    True, ustate["pullback_seen"], atr, price, ema, True,
+                    rsi=rsi, macd_line=macd_l, macd_signal=macd_s, direction=cand_dir
+                )
+                min_req_score = max(int(getattr(config, "MIN_SCORE_TO_TRADE", 75)), regime_score_threshold)
+                counter_h4 = (
+                    (cand_dir == "BUY" and h4_trend == TREND_BEARISH)
+                    or (cand_dir == "SELL" and h4_trend == TREND_BULLISH)
+                )
+                effective_risk_mult = risk_multiplier * (0.75 if counter_h4 else 1.0)
+                logger.info(f"User {user['name']} {cand_dir} score={score}/{min_req_score} | h4={h4_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
+                if score >= min_req_score:
+                    rl_edge = float(rl_conf.get(cand_dir, 0.0))
+                    rl_strong = (not rl_degenerate) and (rl_action == cand_dir) and (rl_edge >= MIN_RL_EDGE_CONF)
+                    rf_prob = 0.50
+                    if _rf_filter is not None and getattr(_rf_filter, "is_fitted", False):
+                        rf_threshold = 0.42 if (score >= 85 and rl_strong and not counter_h4) else (0.48 if counter_h4 else 0.45)
+                        rf_ok, rf_prob, rf_reason = _rf_filter.evaluate_trade(cand_dir, _rl_state, min_prob_override=rf_threshold)
+                        if not rf_ok:
+                            logger.warning(f"User {user['name']} {rf_reason}")
+                            continue
+                        logger.info(f"User {user['name']} {rf_reason}")
 
-            elif h1_trend == TREND_BEARISH and h4_aligned_bear and (rl_action == "SELL" or rl_degenerate):
-                if ustate["pullback_seen"] and price < ema:
-                    # Apply consolidation filter here to block trade entry only, not pullback detection
-                    if abs(price - ema) < atr * ATR_MULTIPLIER:
-                        continue
-                    # Anti-chop price memory guard: don't re-enter at the exact same level after a loss
-                    last_loss_p = ustate.get("last_loss_price", 0.0)
-                    if last_loss_p > 0 and abs(price - last_loss_p) < (atr * 0.5):
-                        continue
-                    score, reasons = calculate_score(
-                        True, ustate["pullback_seen"], atr, price, ema, True,
-                        rsi=rsi, macd_line=macd_l, macd_signal=macd_s, direction="SELL"
-                    )
-                    min_req_score = max(int(getattr(config, "MIN_SCORE_TO_TRADE", 75)), regime_score_threshold)
-                    # Moderated risk if trading counter to the 33-day H4 macro EMA
-                    effective_risk_mult = risk_multiplier * (0.75 if h4_trend == TREND_BULLISH else 1.0)
-                    logger.info(f"User {user['name']} SELL score={score}/{min_req_score} | h4={h4_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
-                    if score >= min_req_score:
-                        # ── Random Forest Meta-Filter Evaluation ──
-                        rf_prob = 0.50
-                        if _rf_filter is not None and getattr(_rf_filter, "is_fitted", False):
-                            rf_threshold = 0.38 if (score >= 85 and not rl_degenerate) else 0.42
-                            rf_ok, rf_prob, rf_reason = _rf_filter.evaluate_trade("SELL", _rl_state, min_prob_override=rf_threshold)
-                            if not rf_ok:
-                                logger.warning(f"User {user['name']} {rf_reason}")
-                                continue
-                            logger.info(f"User {user['name']} {rf_reason}")
-
-                        base_conv = float(rl_conf.get("SELL", 1.0)) if not rl_degenerate else 1.0
-                        sell_conviction = max(base_conv, float(rf_prob * 1.5))
-                        if send_order(user_id, effective_risk_mult, mt5.ORDER_TYPE_SELL, atr, score, conviction=sell_conviction, rf_prob=rf_prob):
-                            ustate["state"] = STATE_IN_TRADE
-                            ustate["trend"] = TREND_BEARISH
-                            ustate["pullback_seen"] = False
-                            ustate["breakeven_done"] = False
-                            ustate["partial_tp_done"] = False
+                    base_conv = rl_edge if rl_strong else 1.0
+                    entry_conviction = max(base_conv, float(rf_prob * 1.5))
+                    order_type = mt5.ORDER_TYPE_BUY if cand_dir == "BUY" else mt5.ORDER_TYPE_SELL
+                    if send_order(user_id, effective_risk_mult, order_type, atr, score, conviction=entry_conviction, rf_prob=rf_prob):
+                        ustate["state"] = STATE_IN_TRADE
+                        ustate["trend"] = setup_dir
+                        ustate["pullback_seen"] = False
+                        ustate["pullback_time"] = None
+                        ustate["pullback_dir"] = TREND_NONE
+                        ustate["breakeven_done"] = False
+                        ustate["partial_tp_done"] = False
 
         elif ustate["state"] == STATE_IN_TRADE:
             if not user_position:
@@ -1572,7 +1669,7 @@ def _tick() -> None:
             trend=u_main["trend"],
             last_close=price,
             rf_prob=_current_rf_prob,
-            rf_approved=(_current_rf_prob >= 0.54),
+            rf_approved=(_current_rf_prob >= 0.45),
             h4_bias=h4_trend,
             h1_trend=h1_trend,
             regime=regime_label,
