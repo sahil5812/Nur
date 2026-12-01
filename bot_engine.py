@@ -792,9 +792,14 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
                 ustate["partial_tp_done"] = True
                 modify_sl(user_position, entry_price)
                 ustate["breakeven_done"] = True
+                # Scale peak_profit down to remaining open volume so Peak Profit Lock
+                # compares remaining lots fairly instead of against pre-scale-out peak
+                rem_ratio = user_position.volume / max(user_position.volume + half_lot, 0.01)
+                ustate["peak_profit"] = round(max(0.0, float(ustate.get("peak_profit", 0.0)) * rem_ratio), 2)
                 if config.PAPER_TRADING:
                     user_position.partial_tp_done = True
                     user_position.breakeven_done = True
+                    user_position.peak_profit = ustate["peak_profit"]
                     _paper._save_state()
                 logger.info(
                     f"User {user['name']} 🎯 Scale-Out 50% ({half_lot} lots) booked @ {price:.2f} | "

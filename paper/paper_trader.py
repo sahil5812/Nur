@@ -202,6 +202,11 @@ class PaperTrader:
                     partial_pnl = (pos.price_open - current_price) * close_volume * _PNL_MULTIPLIER
 
                 pos.volume = round(pos.volume - close_volume, 2)
+                if pos.type == mt5.ORDER_TYPE_BUY:
+                    pos.profit = (current_price - pos.price_open) * pos.volume * _PNL_MULTIPLIER
+                else:
+                    pos.profit = (pos.price_open - current_price) * pos.volume * _PNL_MULTIPLIER
+                pos.peak_profit = max(0.0, pos.profit)
                 trade_log.info(
                     f"[PAPER] PARTIAL CLOSE {direction} | ticket={pos.ticket} | "
                     f"closed_vol={close_volume:.2f} | remaining_vol={pos.volume:.2f} | "
