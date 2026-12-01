@@ -105,3 +105,31 @@ def test_rf_feature_scale_alignment_with_saved_model():
     }
     prob = rf.predict_probability(sample_state)
     assert 0.0 <= prob <= 1.0
+
+
+def test_trail_stop_loss_does_not_shrink_initial_sl_before_arming(monkeypatch):
+    pos = SimpleNamespace(ticket=1, type=0, price_open=3658.83, sl=3655.63)
+    modified = []
+    monkeypatch.setattr(be, "modify_sl", lambda p, s: modified.append(s))
+
+    class MockMT5:
+        ORDER_TYPE_BUY = 0
+        ORDER_TYPE_SELL = 1
+
+        def __init__(self, bid, ask):
+            self._tick = SimpleNamespace(bid=bid, ask=ask)
+
+        def symbol_info_tick(self, _sym):
+            return self._tick
+
+    # Before 1.20x ATR gain (e.g. only +$0.30 gain with ATR=1.5), initial SL must NOT shrink
+    monkeypatch.setattr(be, "mt5", MockMT5(bid=3659.13, ask=3659.33))
+    be.trail_stop_loss(pos, atr=1.5, entry_price=3658.83)
+    assert modified == []
+
+    # After >= 2.0x ATR gain (+$3.50), trail engages and tightens SL above BE cushion
+    monkeypatch.setattr(be, "mt5", MockMT5(bid=3662.33, ask=3662.53))
+    be.trail_stop_loss(pos, atr=1.5, entry_price=3658.83)
+    assert len(modified) == 1
+    assert modified[0] > 3658.83 + be.BE_CUSHION_MIN
+

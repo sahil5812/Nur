@@ -544,25 +544,40 @@ def modify_sl(position, new_sl: float) -> None:
 
 def trail_stop_loss(position, atr: float, entry_price: float = 0.0) -> None:
     """
-    Dynamic tiered trailing stop loss:
-      - Base (< 2.0x ATR gain): 1.2x ATR trail
+    Dynamic tiered trailing stop loss (only engages once gain >= BREAKEVEN_ATR_MULT * ATR,
+    preserving full initial SL breathing room while a trade is developing):
+      - Base profit (>= 1.20x ATR gain): 1.2x ATR trail (clamped at BE cushion)
       - Solid (>= 2.0x ATR gain): 0.75x ATR trail
       - Huge run (>= 3.5x ATR gain): 0.45x ATR trail to lock large profits
     """
     tick = mt5.symbol_info_tick(SYMBOL)
-    if tick is None: return
+    if tick is None:
+        return
+    safe_atr = max(float(atr), 0.1)
     ref_entry = entry_price if entry_price > 0 else getattr(position, "price_open", 0.0)
+    arm_dist = safe_atr * BREAKEVEN_ATR_MULT
+    base_mult = TRAIL_ATR_MULT if TRAIL_ATR_MULT is not None else 1.2
 
     if position.type == mt5.ORDER_TYPE_BUY:
         gain = (tick.bid - ref_entry) if ref_entry > 0 else 0.0
-        trail_mult = 0.45 if gain >= atr * 3.5 else (0.75 if gain >= atr * 2.0 else TRAIL_ATR_MULT)
-        new_sl = tick.bid - atr * trail_mult
+        # Preserve full initial SL until trade is genuinely in profit >= BREAKEVEN_ATR_MULT x ATR
+        if position.sl > 0 and ref_entry > 0 and gain < arm_dist:
+            return
+        trail_mult = 0.45 if gain >= safe_atr * 3.5 else (0.75 if gain >= safe_atr * 2.0 else base_mult)
+        new_sl = tick.bid - safe_atr * trail_mult
+        if ref_entry > 0 and position.sl > 0:
+            new_sl = max(new_sl, _compute_breakeven_sl(position.type, ref_entry, safe_atr, tick.bid))
         if position.sl == 0 or new_sl > position.sl:
             modify_sl(position, new_sl)
     elif position.type == mt5.ORDER_TYPE_SELL:
         gain = (ref_entry - tick.ask) if ref_entry > 0 else 0.0
-        trail_mult = 0.45 if gain >= atr * 3.5 else (0.75 if gain >= atr * 2.0 else TRAIL_ATR_MULT)
-        new_sl = tick.ask + atr * trail_mult
+        # Preserve full initial SL until trade is genuinely in profit >= BREAKEVEN_ATR_MULT x ATR
+        if position.sl > 0 and ref_entry > 0 and gain < arm_dist:
+            return
+        trail_mult = 0.45 if gain >= safe_atr * 3.5 else (0.75 if gain >= safe_atr * 2.0 else base_mult)
+        new_sl = tick.ask + safe_atr * trail_mult
+        if ref_entry > 0 and position.sl > 0:
+            new_sl = min(new_sl, _compute_breakeven_sl(position.type, ref_entry, safe_atr, tick.ask))
         if position.sl == 0 or new_sl < position.sl:
             modify_sl(position, new_sl)
 
