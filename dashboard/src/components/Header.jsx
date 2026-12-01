@@ -68,12 +68,8 @@ export default function Header({
 
   return (
     <header className="header">
-      {/* ── Left: Brand, Hamburger Order History & Instrument Ticker ── */}
+      {/* ── Left: Hamburger Order History, Brand & Instrument Ticker ── */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-        <div className="header-logo">
-          <span>Nur</span> Terminal
-        </div>
-
         <button
           type="button"
           className="hamburger-menu-btn"
@@ -87,6 +83,10 @@ export default function Header({
             <span />
           </span>
         </button>
+
+        <div className="header-logo">
+          <span>Nur</span> Terminal
+        </div>
 
         <div className="instrument-ticker-badge">
           <span className="inst-symbol">XAU/USD</span>
