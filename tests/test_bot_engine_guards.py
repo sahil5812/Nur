@@ -30,21 +30,29 @@ def test_pullback_expiry_and_overextension_guard():
     ustate = {"pullback_seen": False, "pullback_time": None, "pullback_dir": be.TREND_NONE}
     t0 = 1_700_000_000.0
 
-    # 1. Spot valid pullback near EMA (within 1.8x ATR)
+    # 1. Spot valid pullback near EMA (within 1.4x ATR)
     setup = be._update_pullback_state(
-        ustate, "Test", price=3653.40, ema=3651.26, atr=1.30,
+        ustate, "Test", price=3652.90, ema=3651.26, atr=1.30,
         h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BEARISH, require_h4=False, now_ts=t0,
     )
     assert setup == be.TREND_BULLISH
     assert ustate["pullback_seen"] is True
 
-    # 1b. Mid-air gap (> 1.8x ATR, like 18:34 gap=5.21 @ ATR=2.52) must NOT arm pullback
+    # 1b. Mid-air gap (> 1.4x ATR, like 18:40 gap=4.63 @ ATR=3.04) must NOT arm pullback
     ustate_midair = {"pullback_seen": False, "pullback_time": None, "pullback_dir": be.TREND_NONE}
     be._update_pullback_state(
-        ustate_midair, "Test", price=3666.23, ema=3661.01, atr=2.52,
+        ustate_midair, "Test", price=3665.40, ema=3660.77, atr=3.04,
         h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BEARISH, require_h4=False, now_ts=t0,
     )
     assert ustate_midair["pullback_seen"] is False
+
+    # 1c. Wrong-side breakdown (18:53 bug: price $5.36 BELOW EMA) must NOT arm Bullish Setup
+    ustate_crash = {"pullback_seen": False, "pullback_time": None, "pullback_dir": be.TREND_NONE}
+    be._update_pullback_state(
+        ustate_crash, "Test", price=3655.09, ema=3660.46, atr=3.03,
+        h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BEARISH, require_h4=False, now_ts=t0,
+    )
+    assert ustate_crash["pullback_seen"] is False
 
     # 2. Stale 28-min runaway (17:02 bug: gap=12.60) MUST reset pullback_seen
     be._update_pullback_state(
@@ -150,5 +158,38 @@ def test_live_tick_reversal_blocks_falling_knife():
     )
     assert ok is False
     assert "reversing" in reason
+
+
+def test_mtf_bias_blocks_lagging_buy_and_catches_bearish_reversal():
+    # Even if slow 200h H1 lags BULLISH, when H4=BEARISH and M5=BEARISH (no H1-fast flip yet), block BUY
+    assert be._resolve_mtf_bias(
+        h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BEARISH,
+        m5_trend=be.TREND_BEARISH, h1_fast_trend=be.TREND_BULLISH,
+    ) == be.TREND_NONE
+
+    # When H4, M5, AND H1 EMA50 all turn BEARISH during a crash (like 18:45-19:06), follow BEARISH reversal
+    assert be._resolve_mtf_bias(
+        h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BEARISH,
+        m5_trend=be.TREND_BEARISH, h1_fast_trend=be.TREND_BEARISH,
+    ) == be.TREND_BEARISH
+
+    # Standard aligned BUY passes when both H1 and M5 agree BULLISH
+    assert be._resolve_mtf_bias(
+        h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BEARISH,
+        m5_trend=be.TREND_BULLISH, h1_fast_trend=be.TREND_BULLISH,
+    ) == be.TREND_BULLISH
+
+
+def test_calculate_lot_caps_risk_inflation(monkeypatch):
+    monkeypatch.setattr(be, "mt5", SimpleNamespace(account_info=lambda: SimpleNamespace(balance=5000.0)))
+    monkeypatch.setattr(be, "load_stats", lambda user_id=1: {"loss_streak": 0})
+    monkeypatch.setattr(be, "RISK_PERCENT", 1.0)
+    monkeypatch.setattr(be, "SL_ATR_MULT", 2.2)
+    monkeypatch.setattr(be, "MIN_SL_POINTS", 3.20)
+    # Previously score=100 + conv=1.5 + rf=1.3 blew base_lot * 2.73; now combined mult is capped <= 1.15
+    lot = be.calculate_lot(atr=3.06, score=100, user_id=5, risk_multiplier=1.8, conviction=1.5, rf_prob=0.70)
+    base_lot = (5000.0 * 0.01 * 1.8) / ((3.06 * 2.2) * 100.0)
+    assert lot <= round(base_lot * 1.15, 2) + 0.01
+
 
 

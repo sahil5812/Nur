@@ -226,7 +226,7 @@ def _lazy_init():
     COOLDOWN_SECONDS    = config.COOLDOWN_SECONDS
     DEVIATION           = 20
     EMA_MIN_BUFFER      = 1.0       # legacy, kept for backward compat
-    PULLBACK_ATR_MULT   = 1.8       # require genuine pullback near EMA (< 1.8x ATR) instead of mid-air entries
+    PULLBACK_ATR_MULT   = 1.4       # require genuine pullback close to EMA (< 1.4x ATR) instead of mid-air entries
     ATR_MULTIPLIER      = 0.20      # relaxed from 0.5 to allow bounce execution near EMA
     TRAIL_ATR_MULT      = 1.2
     SL_ATR_MULT         = 2.2       # Upgraded from 1.8 to 2.2 for breathing room against M1 Gold noise
@@ -290,6 +290,35 @@ def _compute_breakeven_sl(order_type: int, entry_price: float, safe_atr: float, 
     return cushioned if current_price < cushioned - 0.10 else round(entry_price, 2)
 
 
+def _resolve_mtf_bias(
+    h1_trend: str,
+    h4_trend: str,
+    m5_trend: str | None = None,
+    h1_fast_trend: str | None = None,
+    require_h4: bool = False,
+) -> str:
+    """Resolve active directional bias from H1, M5, and H4 without getting trapped by 8-day H1 EMA200 lag."""
+    bias = TREND_NONE
+    if m5_trend is None:
+        bias = h1_trend
+    elif h1_trend == m5_trend and h1_trend != TREND_NONE:
+        bias = h1_trend
+    elif (
+        h4_trend != TREND_NONE
+        and m5_trend == h4_trend
+        and h1_fast_trend == h4_trend
+    ):
+        # Active reversal: H4 macro + 2-day H1 EMA50 + M5 EMA200 all agree while slow 200h H1 EMA lags
+        bias = h4_trend
+
+    if require_h4:
+        if bias == TREND_BULLISH and h4_trend == TREND_BEARISH:
+            return TREND_NONE
+        if bias == TREND_BEARISH and h4_trend == TREND_BULLISH:
+            return TREND_NONE
+    return bias
+
+
 def _update_pullback_state(
     ustate: dict,
     user_name: str,
@@ -300,22 +329,20 @@ def _update_pullback_state(
     h4_trend: str,
     require_h4: bool = False,
     now_ts: float | None = None,
+    m5_trend: str | None = None,
+    h1_fast_trend: str | None = None,
 ) -> str:
-    """Refresh, spot, or expire pullback_seen so stale setups never chase overextended tops/bottoms."""
+    """Refresh, spot, or expire pullback_seen so stale setups never chase tops or arm on wrong-side breakdowns."""
     ts = time.time() if now_ts is None else now_ts
     safe_atr = max(float(atr), 0.1)
-    gap = abs(price - ema)
-    pb_mult = PULLBACK_ATR_MULT if PULLBACK_ATR_MULT is not None else 1.8
+    signed_diff = price - ema
+    gap = abs(signed_diff)
+    pb_mult = PULLBACK_ATR_MULT if PULLBACK_ATR_MULT is not None else 1.4
     pb_buffer = safe_atr * pb_mult
 
-    h4_aligned_bull = (h4_trend != TREND_BEARISH) if require_h4 else True
-    h4_aligned_bear = (h4_trend != TREND_BULLISH) if require_h4 else True
-    if h1_trend == TREND_BULLISH and h4_aligned_bull:
-        setup_dir = TREND_BULLISH
-    elif h1_trend == TREND_BEARISH and h4_aligned_bear:
-        setup_dir = TREND_BEARISH
-    else:
-        setup_dir = TREND_NONE
+    setup_dir = _resolve_mtf_bias(
+        h1_trend, h4_trend, m5_trend=m5_trend, h1_fast_trend=h1_fast_trend, require_h4=require_h4
+    )
 
     if ustate.get("pullback_seen"):
         pb_dir = ustate.get("pullback_dir")
@@ -334,7 +361,9 @@ def _update_pullback_state(
             ustate["pullback_time"] = None
             ustate["pullback_dir"] = TREND_NONE
 
-    if setup_dir != TREND_NONE and gap < pb_buffer:
+    in_bull_zone = setup_dir == TREND_BULLISH and (-safe_atr * 1.0 <= signed_diff <= pb_buffer)
+    in_bear_zone = setup_dir == TREND_BEARISH and (-pb_buffer <= signed_diff <= safe_atr * 1.0)
+    if in_bull_zone or in_bear_zone:
         if not ustate.get("pullback_seen"):
             ustate["pullback_seen"] = True
             ustate["pullback_time"] = ts
@@ -438,21 +467,21 @@ def calculate_lot(
     risk_amount = balance * (RISK_PERCENT / 100) * risk_multiplier
     sl_distance = _compute_sl_distance(atr)
     base_lot    = risk_amount / (sl_distance * 100)
-    multiplier  = 1.40 if score >= 95 else 1.25 if score >= 85 else 1.00 if score >= 75 else 0.75
+    multiplier  = 1.10 if score >= 90 else 1.00 if score >= 75 else 0.75
 
     # Institutional Kelly Criterion & RF Meta-Filter Edge Scaling:
-    # When probability of success is high, lean into the edge. When edge is slim (borderline), scale down risk.
+    # Cap total combined risk scaling <= 1.15x so high-score heuristics never blow up single-trade SL loss.
     if rf_prob >= 0.65:
-        rf_sizing_mult = 1.30  # High conviction edge setup
+        rf_sizing_mult = 1.15  # High conviction edge setup
     elif rf_prob >= 0.55:
-        rf_sizing_mult = 1.05  # Solid conviction edge
+        rf_sizing_mult = 1.00  # Solid conviction edge
     elif rf_prob >= 0.48:
         rf_sizing_mult = 0.85  # Moderate edge
     else:
-        rf_sizing_mult = 0.65  # Borderline setup (0.42 - 0.47) -> trim lot size to avoid scratch drag
+        rf_sizing_mult = 0.65  # Borderline setup -> trim lot size to avoid scratch drag
 
-    conviction_mult = max(0.6, min(float(conviction), 1.5))
-    multiplier *= (conviction_mult * rf_sizing_mult)
+    conviction_mult = max(0.6, min(float(conviction), 1.25))
+    multiplier = min(multiplier * conviction_mult * rf_sizing_mult, 1.15)
 
     stats = load_stats(user_id=user_id)
     if stats["loss_streak"] >= 3:   multiplier *= 0.60
@@ -1313,19 +1342,31 @@ def _tick() -> None:
     atr = sum(atr_vals) / ATR_PERIOD
     globals()["_current_atr"] = atr
 
-    # ── M5 structure (aligned with RF training z_m5) ───────────
+    # ── M5 structure (aligned with RF training z_m5 + MTF confirmation) ──
     m5_ema = None
+    m5_trend = None
     if m5_rates is not None and len(m5_rates) >= EMA_PERIOD + 3:
         m5_closes = [r["close"] for r in m5_rates]
         m5_ema = calculate_ema(m5_closes[-EMA_PERIOD:], EMA_PERIOD)
+        m5_price = m5_rates[-2]["close"]
+        if m5_price > m5_ema:
+            m5_trend = TREND_BULLISH
+        elif m5_price < m5_ema:
+            m5_trend = TREND_BEARISH
+        else:
+            m5_trend = TREND_NONE
 
-    # ── H1 trend ──────────────────────────────────────────────
+    # ── H1 trend (slow 200h EMA + responsive 50h EMA) ─────────
     h1_closes = [r["close"] for r in h1_rates]
     h1_ema    = calculate_ema(h1_closes[-EMA_PERIOD:], EMA_PERIOD)
+    h1_ema_fast = calculate_ema(h1_closes[-min(50, len(h1_closes)):], min(50, len(h1_closes)))
     h1_price  = h1_rates[-2]["close"]
     if   h1_price > h1_ema: h1_trend = TREND_BULLISH
     elif h1_price < h1_ema: h1_trend = TREND_BEARISH
     else:                   h1_trend = TREND_NONE
+    if   h1_price > h1_ema_fast: h1_fast_trend = TREND_BULLISH
+    elif h1_price < h1_ema_fast: h1_fast_trend = TREND_BEARISH
+    else:                        h1_fast_trend = TREND_NONE
 
     # ── H4 bias (Phase 2) ─────────────────────────────────────
     h4_trend = TREND_NONE
@@ -1535,6 +1576,8 @@ def _tick() -> None:
             setup_dir = _update_pullback_state(
                 ustate, user["name"], price, ema, atr, h1_trend, h4_trend,
                 require_h4=bool(REQUIRE_H4_ALIGNMENT),
+                m5_trend=m5_trend,
+                h1_fast_trend=h1_fast_trend,
             )
 
             # ── 2. RL Inference and Veto ──
@@ -1586,10 +1629,10 @@ def _tick() -> None:
                 logger.info(f"User {user['name']} RL degenerate (HOLD={hold_conf:.6f}) — deferring to technical rules")
 
             # ── 3. RSI Extreme Guard (block entries into exhausted moves) ──
-            if rsi < RSI_OVERSOLD_BLOCK and h1_trend == TREND_BEARISH:
+            if rsi < RSI_OVERSOLD_BLOCK and setup_dir == TREND_BEARISH:
                 logger.debug(f"User {user['name']} RSI={rsi:.1f} < {RSI_OVERSOLD_BLOCK} — SELL blocked (oversold)")
                 continue
-            if rsi > RSI_OVERBOUGHT_BLOCK and h1_trend == TREND_BULLISH:
+            if rsi > RSI_OVERBOUGHT_BLOCK and setup_dir == TREND_BULLISH:
                 logger.debug(f"User {user['name']} RSI={rsi:.1f} > {RSI_OVERBOUGHT_BLOCK} — BUY blocked (overbought)")
                 continue
 
@@ -1616,14 +1659,15 @@ def _tick() -> None:
                     (cand_dir == "BUY" and h4_trend == TREND_BEARISH)
                     or (cand_dir == "SELL" and h4_trend == TREND_BULLISH)
                 )
-                effective_risk_mult = risk_multiplier * (0.75 if counter_h4 else 1.0)
-                logger.info(f"User {user['name']} {cand_dir} score={score}/{min_req_score} | h4={h4_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
+                cautious_lag = (setup_dir != h1_trend)
+                effective_risk_mult = risk_multiplier * (0.60 if (counter_h4 or cautious_lag) else 1.0)
+                logger.info(f"User {user['name']} {cand_dir} score={score}/{min_req_score} | h4={h4_trend} m5={m5_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
                 if score >= min_req_score:
                     rl_edge = float(rl_conf.get(cand_dir, 0.0))
                     rl_strong = (not rl_degenerate) and (rl_action == cand_dir) and (rl_edge >= MIN_RL_EDGE_CONF)
                     rf_prob = 0.50
                     if _rf_filter is not None and getattr(_rf_filter, "is_fitted", False):
-                        rf_threshold = 0.42 if (score >= 85 and rl_strong and not counter_h4) else (0.48 if counter_h4 else 0.45)
+                        rf_threshold = 0.51 if counter_h4 else (0.44 if (score >= 85 and rl_strong) else 0.46)
                         rf_ok, rf_prob, rf_reason = _rf_filter.evaluate_trade(cand_dir, _rl_state, min_prob_override=rf_threshold)
                         if not rf_ok:
                             logger.warning(f"User {user['name']} {rf_reason}")
