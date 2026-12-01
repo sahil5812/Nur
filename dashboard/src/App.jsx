@@ -33,12 +33,19 @@ function DashboardView() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [orderHistoryOpen, setOrderHistoryOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
+  const [lastValidEngine, setLastValidEngine] = useState(null);
 
   // WebSocket Live data hook accepts token as dynamic dependency
   const { data, connected } = useLiveData(token);
 
   const stats  = data?.stats  ?? null;
-  const engine = data?.engine ?? null;
+  const rawEngine = data?.engine ?? null;
+  useEffect(() => {
+    if (rawEngine && rawEngine.state !== undefined) {
+      setLastValidEngine(rawEngine);
+    }
+  }, [rawEngine]);
+  const engine = (rawEngine && rawEngine.state !== undefined) ? rawEngine : lastValidEngine;
 
   // Auto-refresh token checking loop (once on mount, then hourly)
   useEffect(() => {

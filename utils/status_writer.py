@@ -1,8 +1,14 @@
 import json
+import os
+import time
 from pathlib import Path
 from datetime import datetime
 
-STATUS_FILE = Path("logs/engine_status.json")
+import shared_state
+
+STATUS_FILE = Path(__file__).resolve().parent.parent / "logs" / "engine_status.json"
+_LAST_DISK_WRITE_TS = 0.0
+_LAST_WRITTEN_STATE = None
 
 def write_status(
     market: str,
@@ -72,5 +78,20 @@ def write_status(
         if v is not None:
             payload[k] = v
 
-    STATUS_FILE.parent.mkdir(exist_ok=True)
-    STATUS_FILE.write_text(json.dumps(payload, indent=2))
+    # Always publish immediately to in-memory shared_state (zero lock contention)
+    shared_state.latest_engine_status = payload
+
+    # Throttle + atomic write to disk (avoids OneDrive lock & partial-read races)
+    global _LAST_DISK_WRITE_TS, _LAST_WRITTEN_STATE
+    now_ts = time.time()
+    if state != _LAST_WRITTEN_STATE or (now_ts - _LAST_DISK_WRITE_TS) >= 1.0:
+        STATUS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = STATUS_FILE.with_suffix(".json.tmp")
+        try:
+            tmp_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp_file, STATUS_FILE)
+            _LAST_DISK_WRITE_TS = now_ts
+            _LAST_WRITTEN_STATE = state
+        except Exception:
+            # Disk sync lock (e.g. OneDrive) will self-recover on next 1s tick; RAM state is already updated
+            pass

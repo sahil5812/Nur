@@ -377,14 +377,30 @@ def analytics(current_user: dict = Depends(get_current_user)):
     }
 
 
+_LAST_VALID_ENGINE_STATUS: dict | None = None
+
+
 @app.get("/api/engine")
 def engine_status(current_user: dict = Depends(get_current_user)):
-    """Last known engine state written by bot_engine every tick."""
+    """Last known engine state — prefers lock-free RAM state with atomic disk + cache fallback."""
+    global _LAST_VALID_ENGINE_STATUS
+
+    mem_status = getattr(shared_state, "latest_engine_status", None)
+    if isinstance(mem_status, dict) and mem_status.get("state"):
+        _LAST_VALID_ENGINE_STATUS = mem_status
+        return mem_status
+
     if ENGINE_STATUS_FILE.exists():
         try:
-            return json.loads(ENGINE_STATUS_FILE.read_text())
+            disk_status = json.loads(ENGINE_STATUS_FILE.read_text(encoding="utf-8"))
+            if isinstance(disk_status, dict) and disk_status.get("state"):
+                _LAST_VALID_ENGINE_STATUS = disk_status
+                return disk_status
         except Exception:
             pass
+
+    if _LAST_VALID_ENGINE_STATUS is not None:
+        return _LAST_VALID_ENGINE_STATUS
     return {"status": "unknown", "error": "engine_status.json not found"}
 
 

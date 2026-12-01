@@ -12,6 +12,17 @@ class SharedState:
         self._soft_stop = False
         self._hard_stop = False
         self._authenticated = False
+        self._latest_engine_status = None
+
+    @property
+    def latest_engine_status(self):
+        with self._lock:
+            return dict(self._latest_engine_status) if self._latest_engine_status else None
+
+    @latest_engine_status.setter
+    def latest_engine_status(self, val):
+        with self._lock:
+            self._latest_engine_status = dict(val) if isinstance(val, dict) else val
 
     @property
     def authenticated(self) -> bool:
