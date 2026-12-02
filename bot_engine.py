@@ -102,8 +102,9 @@ TP_ATR_MULT          = 8.0    # Safety hard Take-Profit target (8× ATR windfall
 PEAK_LOCK_ARM_ATR    = 2.5    # Arm peak-profit protection once gain reaches 2.5× ATR
 PEAK_LOCK_KEEP_RATIO = 0.72   # Book 100% profit if floating profit retraces >28% from peak
 MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
-MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from EMA
-MAX_ENTRY_EMA_ATR     = 2.6   # Block chasing overextended candles >2.6× ATR from M1 EMA200
+MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from anchor EMA
+MAX_CONTINUATION_EMA200_ATR = 10.0  # Allow trend pullbacks to M1 EMA50 while within 10× ATR of slow EMA200
+MAX_ENTRY_EMA_ATR     = 2.6   # Block chasing overextended candles >2.6× ATR from active pullback EMA
 MIN_RL_EDGE_CONF      = 0.55  # Ignore near-uniform PPO coin-flips (~0.37) when boosting conviction/RF
 
 _last_rt_manage_ts = 0.0
@@ -326,6 +327,26 @@ def _resolve_mtf_bias(
     return bias
 
 
+def _resolve_pullback_anchor(
+    setup_dir: str,
+    price: float,
+    ema: float,
+    atr: float,
+    ema_fast: float | None = None,
+) -> tuple[float, str, float]:
+    """Use M1 EMA50 for established trend continuations so calm trends aren't starved waiting for M1 EMA200."""
+    use_fast = (
+        ema_fast is not None
+        and (
+            (setup_dir == TREND_BULLISH and ema_fast > ema and price > ema)
+            or (setup_dir == TREND_BEARISH and ema_fast < ema and price < ema)
+        )
+    )
+    if use_fast:
+        return float(ema_fast), "EMA50", MAX_CONTINUATION_EMA200_ATR
+    return float(ema), "EMA200", MAX_PULLBACK_HOLD_ATR
+
+
 def _update_pullback_state(
     ustate: dict,
     user_name: str,
@@ -338,18 +359,23 @@ def _update_pullback_state(
     now_ts: float | None = None,
     m5_trend: str | None = None,
     h1_fast_trend: str | None = None,
+    ema_fast: float | None = None,
 ) -> str:
     """Refresh, spot, or expire pullback_seen so stale setups never chase tops or arm on wrong-side breakdowns."""
     ts = time.time() if now_ts is None else now_ts
     safe_atr = max(float(atr), 0.1)
-    signed_diff = price - ema
-    gap = abs(signed_diff)
     pb_mult = PULLBACK_ATR_MULT if PULLBACK_ATR_MULT is not None else 1.4
     pb_buffer = safe_atr * pb_mult
 
     setup_dir = _resolve_mtf_bias(
         h1_trend, h4_trend, m5_trend=m5_trend, h1_fast_trend=h1_fast_trend, require_h4=require_h4
     )
+    anchor_ema, anchor_name, slow_cap_atr = _resolve_pullback_anchor(
+        setup_dir, price, ema, safe_atr, ema_fast=ema_fast
+    )
+    signed_diff = price - anchor_ema
+    gap = abs(signed_diff)
+    slow_gap = abs(price - ema)
 
     if ustate.get("pullback_seen"):
         pb_dir = ustate.get("pullback_dir")
@@ -357,8 +383,8 @@ def _update_pullback_state(
         reset_reason = None
         if setup_dir == TREND_NONE or pb_dir not in (None, TREND_NONE, setup_dir):
             reset_reason = "trends misaligned"
-        elif gap > safe_atr * MAX_PULLBACK_HOLD_ATR:
-            reset_reason = f"price ran away from EMA (gap={gap:.2f} > {safe_atr * MAX_PULLBACK_HOLD_ATR:.2f})"
+        elif gap > safe_atr * MAX_PULLBACK_HOLD_ATR or slow_gap > safe_atr * slow_cap_atr:
+            reset_reason = f"price ran away from {anchor_name} (gap={gap:.2f})"
         elif pb_ts is not None and (ts - pb_ts) > MAX_PULLBACK_AGE_SECS:
             reset_reason = f"stale pullback expired ({int(ts - pb_ts)}s > {MAX_PULLBACK_AGE_SECS}s)"
         if reset_reason:
@@ -368,16 +394,24 @@ def _update_pullback_state(
             ustate["pullback_time"] = None
             ustate["pullback_dir"] = TREND_NONE
 
-    in_bull_zone = setup_dir == TREND_BULLISH and (-safe_atr * 1.0 <= signed_diff <= pb_buffer)
-    in_bear_zone = setup_dir == TREND_BEARISH and (-pb_buffer <= signed_diff <= safe_atr * 1.0)
-    if in_bull_zone or in_bear_zone:
+    if anchor_name == "EMA50":
+        # Inside a clean EMA50>EMA200 trend, any retracement between slow EMA200 and EMA50+pb_buffer is a valid pullback
+        in_bull_zone = setup_dir == TREND_BULLISH and (ema <= price <= anchor_ema + pb_buffer)
+        in_bear_zone = setup_dir == TREND_BEARISH and (anchor_ema - pb_buffer <= price <= ema)
+    else:
+        in_bull_zone = setup_dir == TREND_BULLISH and (-safe_atr * 1.0 <= signed_diff <= pb_buffer)
+        in_bear_zone = setup_dir == TREND_BEARISH and (-pb_buffer <= signed_diff <= safe_atr * 1.0)
+    if (in_bull_zone or in_bear_zone) and slow_gap <= safe_atr * slow_cap_atr:
         if not ustate.get("pullback_seen"):
             ustate["pullback_seen"] = True
             ustate["pullback_time"] = ts
             ustate["pullback_dir"] = setup_dir
             side_label = "Bullish" if setup_dir == TREND_BULLISH else "Bearish"
             if logger:
-                logger.info(f"User {user_name} pullback spotted on M1 ({side_label} Setup) | gap={gap:.2f} < buffer={pb_buffer:.2f}")
+                logger.info(
+                    f"User {user_name} pullback spotted on M1 ({side_label} {anchor_name}) | "
+                    f"gap={gap:.2f} < buffer={pb_buffer:.2f}"
+                )
         else:
             ustate["pullback_time"] = ts
 
@@ -1334,6 +1368,7 @@ def _tick() -> None:
 
     closes = [r["close"] for r in m1_rates]
     ema    = calculate_ema(closes[-EMA_PERIOD:], EMA_PERIOD)
+    m1_ema_fast = calculate_ema(closes[-min(50, len(closes)):], min(50, len(closes)))
     price  = last_closed["close"]
 
     # Update global variables for manual trades
@@ -1585,6 +1620,7 @@ def _tick() -> None:
                 require_h4=bool(REQUIRE_H4_ALIGNMENT),
                 m5_trend=m5_trend,
                 h1_fast_trend=h1_fast_trend,
+                ema_fast=m1_ema_fast,
             )
 
             # ── 2. RL Inference and Veto ──
@@ -1624,16 +1660,8 @@ def _tick() -> None:
                 rl_conf   = {"HOLD": 0.333, "BUY": 0.333, "SELL": 0.333}
             logger.info(f"User {user_id} ({user['name']}) RL: {rl_action} | conf={rl_conf}")
 
-            # RL veto: if agent says HOLD, skip — UNLESS model is degenerate
-            rl_degenerate = False
-            if rl_action == "HOLD":
-                hold_conf = rl_conf.get("HOLD", 0.0)
-                if hold_conf < 0.995:
-                    # Genuine HOLD signal from a functioning model — respect it
-                    continue
-                # Model is degenerate (99.5%+ HOLD on every state) — fall through to technical rules
-                rl_degenerate = True
-                logger.info(f"User {user['name']} RL degenerate (HOLD={hold_conf:.6f}) — deferring to technical rules")
+            # Track RL conviction boost without letting a biased PPO policy starve valid MTF/RF setups
+            rl_degenerate = (rl_action == "HOLD" and rl_conf.get("HOLD", 0.0) >= 0.995)
 
             # ── 3. RSI Extreme Guard (block entries into exhausted moves) ──
             if rsi < RSI_OVERSOLD_BLOCK and setup_dir == TREND_BEARISH:
@@ -1645,20 +1673,23 @@ def _tick() -> None:
 
             # ── 4. Unified Trade Entry Execution (BUY & SELL) ──
             cand_dir = "BUY" if setup_dir == TREND_BULLISH else ("SELL" if setup_dir == TREND_BEARISH else None)
-            if cand_dir and ustate["pullback_seen"] and (rl_action == cand_dir or rl_degenerate):
+            if cand_dir and ustate["pullback_seen"]:
+                anchor_ema, anchor_name, _ = _resolve_pullback_anchor(
+                    setup_dir, price, ema, atr, ema_fast=m1_ema_fast
+                )
                 candle_open = float(last_closed["open"])
                 prev_close = float(closes[-3]) if len(closes) >= 3 else price
                 live_px = (tick.ask if cand_dir == "BUY" else tick.bid) if tick else None
                 filter_ok, filter_reason = _passes_entry_action_filters(
-                    cand_dir, price, ema, atr, candle_open, prev_close,
+                    cand_dir, price, anchor_ema, atr, candle_open, prev_close,
                     rsi_slope_5_val, ustate.get("last_loss_price", 0.0), live_price=live_px,
                 )
                 if not filter_ok:
-                    logger.debug(f"User {user['name']} {cand_dir} skipped: {filter_reason}")
+                    logger.debug(f"User {user['name']} {cand_dir} skipped ({anchor_name}): {filter_reason}")
                     continue
 
                 score, reasons = calculate_score(
-                    True, ustate["pullback_seen"], atr, price, ema, True,
+                    True, ustate["pullback_seen"], atr, price, anchor_ema, True,
                     rsi=rsi, macd_line=macd_l, macd_signal=macd_s, direction=cand_dir
                 )
                 min_req_score = max(int(getattr(config, "MIN_SCORE_TO_TRADE", 75)), regime_score_threshold)
@@ -1667,14 +1698,18 @@ def _tick() -> None:
                     or (cand_dir == "SELL" and h4_trend == TREND_BULLISH)
                 )
                 cautious_lag = (setup_dir != h1_trend)
+                mtf_sustained = (m5_trend == setup_dir and h1_fast_trend == setup_dir)
                 effective_risk_mult = risk_multiplier * (0.60 if (counter_h4 or cautious_lag) else 1.0)
-                logger.info(f"User {user['name']} {cand_dir} score={score}/{min_req_score} | h4={h4_trend} m5={m5_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
+                logger.info(f"User {user['name']} {cand_dir} ({anchor_name}) score={score}/{min_req_score} | h4={h4_trend} m5={m5_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
                 if score >= min_req_score:
                     rl_edge = float(rl_conf.get(cand_dir, 0.0))
                     rl_strong = (not rl_degenerate) and (rl_action == cand_dir) and (rl_edge >= MIN_RL_EDGE_CONF)
                     rf_prob = 0.50
                     if _rf_filter is not None and getattr(_rf_filter, "is_fitted", False):
-                        rf_threshold = 0.51 if counter_h4 else (0.44 if (score >= 85 and rl_strong) else 0.46)
+                        if counter_h4:
+                            rf_threshold = 0.46 if (score >= 80 and mtf_sustained) else 0.50
+                        else:
+                            rf_threshold = 0.44 if (score >= 85 and rl_strong) else 0.46
                         rf_ok, rf_prob, rf_reason = _rf_filter.evaluate_trade(cand_dir, _rl_state, min_prob_override=rf_threshold)
                         if not rf_ok:
                             logger.warning(f"User {user['name']} {rf_reason}")

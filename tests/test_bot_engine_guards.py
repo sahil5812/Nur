@@ -211,4 +211,23 @@ def test_calculate_lot_caps_risk_inflation(monkeypatch):
     assert lot <= round(base_lot * 1.15, 2) + 0.01
 
 
+def test_ema50_continuation_pullback_spots_clean_trend_retracements():
+    # In a smooth uptrend (14:07-18:24 style), price pulls back to M1 EMA50 while 6x ATR above M1 EMA200
+    ustate = {"pullback_seen": False, "pullback_time": None, "pullback_dir": be.TREND_NONE}
+    be._update_pullback_state(
+        ustate, "Test", price=3621.05, ema=3617.75, atr=1.22,
+        h1_trend=be.TREND_BEARISH, h4_trend=be.TREND_BEARISH,
+        m5_trend=be.TREND_BULLISH, h1_fast_trend=be.TREND_BULLISH,
+        ema_fast=3623.57, now_ts=1000.0,
+    )
+    assert ustate["pullback_seen"] is True
+    assert ustate["pullback_dir"] == be.TREND_BULLISH
+
+    # Mixed bounce / below M1 EMA200 falls back to slow EMA200 anchor (must NOT use EMA50)
+    anchor, name, cap = be._resolve_pullback_anchor(be.TREND_BULLISH, price=3615.0, ema=3617.75, atr=1.22, ema_fast=3620.0)
+    assert name == "EMA200"
+    assert anchor == 3617.75
+    assert cap == be.MAX_PULLBACK_HOLD_ATR
+
+
 
