@@ -310,6 +310,13 @@ def _resolve_mtf_bias(
     ):
         # Active reversal: H4 macro + 2-day H1 EMA50 + M5 EMA200 all agree while slow 200h H1 EMA lags
         bias = h4_trend
+    elif (
+        m5_trend != TREND_NONE
+        and h1_fast_trend is not None
+        and m5_trend == h1_fast_trend
+    ):
+        # Sustained 2-day reversal: both M5 EMA200 (16h) and H1 EMA50 (50h) agree while slow 200h H1/H4 lag
+        bias = m5_trend
 
     if require_h4:
         if bias == TREND_BULLISH and h4_trend == TREND_BEARISH:

@@ -529,6 +529,12 @@ def _boot_services():
         # ── Step 3: Enable global execution states ────────────────
         shared_state.bot_running = True
 
+        # Avoid Windows ProactorEventLoop WinError 10054 callback tracebacks in uvicorn/httpx
+        if sys.platform == "win32":
+            import asyncio
+            if hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
+                asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
         # ── Step 4: Start FastAPI (highest priority — UI needs it) ─
         fastapi_thread = threading.Thread(target=start_fastapi, name="fastapi_backend", daemon=True)
         fastapi_thread.start()

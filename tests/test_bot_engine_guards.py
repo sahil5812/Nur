@@ -179,6 +179,25 @@ def test_mtf_bias_blocks_lagging_buy_and_catches_bearish_reversal():
         m5_trend=be.TREND_BULLISH, h1_fast_trend=be.TREND_BULLISH,
     ) == be.TREND_BULLISH
 
+    # Mixed bounce under H1 EMA50 (M5=BULLISH, H1_EMA50=BEARISH, H1=BEARISH, H4=BEARISH) stays neutral
+    assert be._resolve_mtf_bias(
+        h1_trend=be.TREND_BEARISH, h4_trend=be.TREND_BEARISH,
+        m5_trend=be.TREND_BULLISH, h1_fast_trend=be.TREND_BEARISH,
+    ) == be.TREND_NONE
+
+    # Sustained reversal above BOTH M5 EMA200 and H1 EMA50 catches new trend while slow H1/H4 lag
+    assert be._resolve_mtf_bias(
+        h1_trend=be.TREND_BEARISH, h4_trend=be.TREND_BEARISH,
+        m5_trend=be.TREND_BULLISH, h1_fast_trend=be.TREND_BULLISH,
+    ) == be.TREND_BULLISH
+
+    # Strict require_h4 mode still blocks counter-H4 direction
+    assert be._resolve_mtf_bias(
+        h1_trend=be.TREND_BEARISH, h4_trend=be.TREND_BEARISH,
+        m5_trend=be.TREND_BULLISH, h1_fast_trend=be.TREND_BULLISH,
+        require_h4=True,
+    ) == be.TREND_NONE
+
 
 def test_calculate_lot_caps_risk_inflation(monkeypatch):
     monkeypatch.setattr(be, "mt5", SimpleNamespace(account_info=lambda: SimpleNamespace(balance=5000.0)))

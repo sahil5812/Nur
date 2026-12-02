@@ -302,6 +302,10 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def run_telegram():
     global telegram_loop
+    import sys
+    import time
+    if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     # Configure event loop for this thread
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -346,10 +350,18 @@ def run_telegram():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat))
 
     # Error handler for network conflicts and polling errors
+    _last_net_err = {"ts": 0.0}
+
     async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         import telegram.error
         if isinstance(context.error, telegram.error.Conflict):
             logger.warning("⚠️ Telegram Conflict: another bot instance is polling with this token.")
+            return
+        if isinstance(context.error, telegram.error.NetworkError):
+            now = time.time()
+            if now - _last_net_err["ts"] >= 60.0:
+                _last_net_err["ts"] = now
+                logger.warning(f"Telegram network unreachable (retrying): {context.error}")
             return
         logger.error(f"Telegram error: {context.error}")
 
