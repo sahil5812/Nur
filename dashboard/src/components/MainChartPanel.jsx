@@ -5,6 +5,7 @@ import {
   Tooltip, ResponsiveContainer, ReferenceLine
 } from 'recharts';
 import { formatCurrency } from '../utils/currency';
+import { useTheme } from '../context/ThemeContext';
 
 function createSmoothPath(points) {
   if (!points || points.length === 0) return '';
@@ -25,7 +26,7 @@ function createSmoothPath(points) {
 }
 
 // ── Native High-Definition Candlestick Canvas ──
-function CandlestickView({ candles, spotPrice, ema200 }) {
+function CandlestickView({ candles, spotPrice, ema200, isDark }) {
   const containerRef = useRef(null);
   const [dimensions, setDimensions] = useState({ width: 720, height: 320 });
   const [hoveredIdx, setHoveredIdx] = useState(null);
@@ -157,22 +158,22 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
     >
       <svg width={width} height={height} style={{ display: 'block' }}>
         <defs>
-          {/* Champagne Tan / Gold Metallic Candle Fill */}
+          {/* Bullish Candle Fill */}
           <linearGradient id="goldCandleGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#dfc391" />
-            <stop offset="50%" stopColor="#caa469" />
-            <stop offset="100%" stopColor="#ab8447" />
+            <stop offset="0%" stopColor={isDark ? '#34b37e' : '#dfc391'} />
+            <stop offset="50%" stopColor={isDark ? '#2a9c6c' : '#caa469'} />
+            <stop offset="100%" stopColor={isDark ? '#207d56' : '#ab8447'} />
           </linearGradient>
 
-          {/* Deep Charcoal / Black Candle Fill */}
+          {/* Bearish Candle Fill */}
           <linearGradient id="blackCandleGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#252019" />
-            <stop offset="100%" stopColor="#120e0a" />
+            <stop offset="0%" stopColor={isDark ? '#2d3745' : '#252019'} />
+            <stop offset="100%" stopColor={isDark ? '#1d242e' : '#120e0a'} />
           </linearGradient>
 
           {/* Upper Metallic Tube Stroke Filter */}
           <filter id="upperTubeShadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="2" stdDeviation="1.5" floodColor="#38250f" floodOpacity="0.45" />
+            <feDropShadow dx="0" dy="2" stdDeviation="1.5" floodColor={isDark ? '#05080d' : '#38250f'} floodOpacity={isDark ? '0.6' : '0.45'} />
           </filter>
         </defs>
 
@@ -184,14 +185,14 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
               y1={t.y} 
               x2={width - rightPad} 
               y2={t.y} 
-              stroke="rgba(140, 110, 60, 0.22)" 
+              stroke={isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(140, 110, 60, 0.22)'} 
               strokeDasharray="4 4" 
               strokeWidth={1} 
             />
             <text 
               x={width - rightPad + 6} 
               y={t.y + 3.5} 
-              fill="#5e4c32" 
+              fill={isDark ? '#6f7d90' : '#5e4c32'} 
               fontSize={10} 
               fontFamily="JetBrains Mono, monospace"
               fontWeight="600"
@@ -207,17 +208,17 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
           y1={ySpot} 
           x2={width - rightPad} 
           y2={ySpot} 
-          stroke="#1e1b16" 
+          stroke={isDark ? '#708299' : '#1e1b16'} 
           strokeDasharray="3 3" 
           strokeWidth={1.2} 
-          opacity={0.65} 
+          opacity={0.7} 
         />
         <g transform={`translate(${width - rightPad + 2}, ${ySpot - 9})`}>
-          <rect width={54} height={18} fill="#1e1b16" rx={3} />
+          <rect width={54} height={18} fill={isDark ? '#1e2733' : '#1e1b16'} stroke={isDark ? '#364659' : 'none'} strokeWidth={1} rx={3} />
           <text 
             x={27} 
             y={12.5} 
-            fill="#f5eedd" 
+            fill={isDark ? '#e6edf3' : '#f5eedd'} 
             fontSize={9.5} 
             fontWeight="bold" 
             textAnchor="middle" 
@@ -247,7 +248,7 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
                 y1={yH} 
                 x2={cx} 
                 y2={yL} 
-                stroke={isBull ? '#7e5d28' : '#14100c'} 
+                stroke={isDark ? (isBull ? '#34b37e' : '#56667c') : (isBull ? '#7e5d28' : '#14100c')} 
                 strokeWidth={1.4} 
                 strokeLinecap="round" 
               />
@@ -258,7 +259,7 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
                 width={w} 
                 height={bodyH} 
                 fill={isBull ? 'url(#goldCandleGrad)' : 'url(#blackCandleGrad)'} 
-                stroke={isBull ? '#6a4c1d' : '#0c0906'} 
+                stroke={isDark ? (isBull ? '#1e7852' : '#404e61') : (isBull ? '#6a4c1d' : '#0c0906')} 
                 strokeWidth={1} 
                 rx={1.2} 
               />
@@ -270,14 +271,14 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
         <path 
           d={emaCurvePath} 
           fill="none" 
-          stroke="#38250f" 
+          stroke={isDark ? '#1a150c' : '#38250f'} 
           strokeWidth={2.4} 
           strokeLinecap="round" 
         />
         <path 
           d={emaCurvePath} 
           fill="none" 
-          stroke="#b88d3d" 
+          stroke={isDark ? '#b5904b' : '#b88d3d'} 
           strokeWidth={1.8} 
           strokeLinecap="round" 
         />
@@ -286,8 +287,8 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
         <path 
           d={upperCurvePath} 
           fill="none" 
-          stroke="#261705" 
-          strokeWidth={3.8} 
+          stroke={isDark ? '#141009' : '#261705'} 
+          strokeWidth={3.4} 
           filter="url(#upperTubeShadow)" 
           strokeLinecap="round" 
           strokeLinejoin="round" 
@@ -295,19 +296,19 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
         <path 
           d={upperCurvePath} 
           fill="none" 
-          stroke="#a67c38" 
-          strokeWidth={2.2} 
+          stroke={isDark ? '#9a783d' : '#a67c38'} 
+          strokeWidth={2.0} 
           strokeLinecap="round" 
           strokeLinejoin="round" 
         />
         <path 
           d={upperCurvePath} 
           fill="none" 
-          stroke="#dfc391" 
-          strokeWidth={1.0} 
+          stroke={isDark ? '#cca968' : '#dfc391'} 
+          strokeWidth={0.9} 
           strokeLinecap="round" 
           strokeLinejoin="round" 
-          opacity={0.85} 
+          opacity={isDark ? 0.7 : 0.85} 
         />
 
         {/* ── Bottom Timestamp Axis ── */}
@@ -319,7 +320,7 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
               key={`t-${i}`} 
               x={cx} 
               y={height - 8} 
-              fill="#6e5d42" 
+              fill={isDark ? '#6f7d90' : '#6e5d42'} 
               fontSize={9.5} 
               fontFamily="JetBrains Mono, monospace" 
               textAnchor="middle"
@@ -337,7 +338,7 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
               y1={topPad} 
               x2={hoveredX} 
               y2={height - bottomPad} 
-              stroke="#1e1b16" 
+              stroke={isDark ? '#708299' : '#1e1b16'} 
               strokeWidth={1} 
               strokeDasharray="2 2" 
               opacity={0.6} 
@@ -347,7 +348,7 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
               y1={getY(hoveredCandle.close)} 
               x2={width - rightPad} 
               y2={getY(hoveredCandle.close)} 
-              stroke="#1e1b16" 
+              stroke={isDark ? '#708299' : '#1e1b16'} 
               strokeWidth={1} 
               strokeDasharray="2 2" 
               opacity={0.6} 
@@ -363,28 +364,29 @@ function CandlestickView({ candles, spotPrice, ema200 }) {
             position: 'absolute',
             left: Math.min(width - 170, Math.max(16, hoveredX - 75)),
             top: 14,
-            backgroundColor: '#fbf9f4',
-            border: '1.5px solid #c8a96e',
+            backgroundColor: isDark ? '#161d26' : '#fbf9f4',
+            border: isDark ? '1px solid #303c4d' : '1.5px solid #c8a96e',
             borderRadius: 'var(--radius-sm, 6px)',
             padding: '6px 10px',
             fontSize: 10.5,
-            boxShadow: '0 6px 18px rgba(70, 50, 20, 0.22)',
+            boxShadow: isDark ? '0 8px 24px rgba(0, 0, 0, 0.45)' : '0 6px 18px rgba(70, 50, 20, 0.22)',
             pointerEvents: 'none',
-            zIndex: 10
+            zIndex: 10,
+            color: 'var(--text-1)'
           }}
           className="mono"
         >
-          <div style={{ color: '#7a6a52', fontWeight: 600, marginBottom: 2 }}>
+          <div style={{ color: 'var(--text-3)', fontWeight: 600, marginBottom: 2 }}>
             Time: {hoveredCandle.time}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2px 8px' }}>
-            <span>O: <strong style={{ color: '#1e1b16' }}>${hoveredCandle.open?.toFixed(2)}</strong></span>
-            <span>H: <strong style={{ color: '#1e1b16' }}>${hoveredCandle.high?.toFixed(2)}</strong></span>
-            <span>L: <strong style={{ color: '#1e1b16' }}>${hoveredCandle.low?.toFixed(2)}</strong></span>
-            <span>C: <strong style={{ color: hoveredCandle.close >= hoveredCandle.open ? '#2e7d32' : '#a83232' }}>${hoveredCandle.close?.toFixed(2)}</strong></span>
+            <span>O: <strong style={{ color: 'var(--text-1)' }}>${hoveredCandle.open?.toFixed(2)}</strong></span>
+            <span>H: <strong style={{ color: 'var(--text-1)' }}>${hoveredCandle.high?.toFixed(2)}</strong></span>
+            <span>L: <strong style={{ color: 'var(--text-1)' }}>${hoveredCandle.low?.toFixed(2)}</strong></span>
+            <span>C: <strong style={{ color: hoveredCandle.close >= hoveredCandle.open ? 'var(--green)' : 'var(--red)' }}>${hoveredCandle.close?.toFixed(2)}</strong></span>
           </div>
           {hoveredCandle.ema && (
-            <div style={{ color: '#9e7529', marginTop: 3, fontSize: 9.5 }}>
+            <div style={{ color: isDark ? '#60a5fa' : '#9e7529', marginTop: 3, fontSize: 9.5 }}>
               EMA(200): ${hoveredCandle.ema.toFixed(2)}
             </div>
           )}
@@ -399,14 +401,14 @@ function EquityTooltip({ active, payload, label }) {
   const d = payload[0].payload;
   return (
     <div style={{
-      backgroundColor: '#f9f6ee',
-      border: '1px solid #c8a96e',
+      backgroundColor: 'var(--bg-card)',
+      border: '1px solid var(--border-gold)',
       borderRadius: 'var(--radius-sm)',
       padding: '8px 12px',
       fontSize: 11,
-      boxShadow: '0 8px 24px rgba(70, 50, 20, 0.18)'
+      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)'
     }}>
-      <div style={{ color: '#7c6e57', marginBottom: 4 }}>
+      <div style={{ color: 'var(--text-3)', marginBottom: 4 }}>
         {d.time ? new Date(d.time).toLocaleTimeString() : label}
       </div>
       <div style={{ color: d.equity >= 0 ? 'var(--green)' : 'var(--red)', fontWeight: 600 }} className="mono">
@@ -422,6 +424,7 @@ function EquityTooltip({ active, payload, label }) {
 }
 
 export default function MainChartPanel({ engine, equityData, marketChart, loading = false, stats }) {
+  const { isDark } = useTheme();
   const [activeTab, setActiveTab] = useState('market'); // 'market' | 'equity'
   const [timeframe, setTimeframe] = useState('M1');
 
@@ -551,7 +554,7 @@ export default function MainChartPanel({ engine, equityData, marketChart, loadin
 
           <div className="telemetry-cell">
             <span className="telemetry-label">200 EMA</span>
-            <span className="telemetry-val mono" style={{ color: '#2a7b88' }}>
+            <span className="telemetry-val mono" style={{ color: isDark ? '#60a5fa' : '#2a7b88' }}>
               ${ema200.toFixed(2)}
             </span>
           </div>
@@ -634,6 +637,7 @@ export default function MainChartPanel({ engine, equityData, marketChart, loadin
             candles={candleData} 
             spotPrice={spotPrice} 
             ema200={ema200} 
+            isDark={isDark}
           />
         ) : (
           equityPoints.length === 0 ? (
@@ -652,18 +656,18 @@ export default function MainChartPanel({ engine, equityData, marketChart, loadin
                     <stop offset="100%" stopColor={equityStroke} stopOpacity={0.0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid stroke="rgba(140, 110, 60, 0.15)" strokeDasharray="3 3" vertical={false} />
+                <CartesianGrid stroke={isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(140, 110, 60, 0.15)'} strokeDasharray="3 3" vertical={false} />
                 <XAxis dataKey="time" hide />
                 <YAxis
                   orientation="right"
-                  tick={{ fontSize: 10, fill: '#6e5d42', fontFamily: 'JetBrains Mono, monospace' }}
+                  tick={{ fontSize: 10, fill: isDark ? '#6f7d90' : '#6e5d42', fontFamily: 'JetBrains Mono, monospace' }}
                   tickLine={false}
                   axisLine={false}
                   tickFormatter={v => `$${v}`}
                   width={56}
                 />
                 <Tooltip content={<EquityTooltip />} />
-                <ReferenceLine y={0} stroke="rgba(140, 110, 60, 0.25)" strokeDasharray="3 3" />
+                <ReferenceLine y={0} stroke={isDark ? 'rgba(148, 163, 184, 0.25)' : 'rgba(140, 110, 60, 0.25)'} strokeDasharray="3 3" />
                 <Area
                   type="monotone"
                   dataKey="equity"

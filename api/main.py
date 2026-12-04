@@ -78,6 +78,47 @@ class TradeLimitSchema(BaseModel):
     limit: int = Field(..., ge=1, le=100)
 
 
+class ThemePreferenceSchema(BaseModel):
+    theme: str = Field(..., pattern="^(light|dark)$")
+
+
+def _get_ui_prefs_file() -> Path:
+    try:
+        appdata_root = Path(config.DB_PATH).parent.parent
+        appdata_root.mkdir(parents=True, exist_ok=True)
+        return appdata_root / "ui_prefs.json"
+    except Exception:
+        return Path(__file__).parent.parent / "logs" / "ui_prefs.json"
+
+
+@app.get("/api/preferences/theme")
+def get_theme_preference():
+    prefs_file = _get_ui_prefs_file()
+    if prefs_file.exists():
+        try:
+            data = json.loads(prefs_file.read_text(encoding="utf-8"))
+            if data.get("theme") in ("light", "dark"):
+                return {"theme": data["theme"]}
+        except Exception:
+            pass
+    return {"theme": None}
+
+
+@app.post("/api/preferences/theme")
+def set_theme_preference(body: ThemePreferenceSchema):
+    prefs_file = _get_ui_prefs_file()
+    data = {}
+    if prefs_file.exists():
+        try:
+            data = json.loads(prefs_file.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data["theme"] = body.theme
+    prefs_file.parent.mkdir(parents=True, exist_ok=True)
+    prefs_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return {"status": "ok", "theme": body.theme}
+
+
 class ForceTradeRequest(BaseModel):
     tenant_id: str | None = None
     direction: str  # 'BUY' or 'SELL'

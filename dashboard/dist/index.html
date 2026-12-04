@@ -8,9 +8,20 @@
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📈</text></svg>" />
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#0a0d14" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('nur_theme');
+          var theme = (saved === 'dark' || saved === 'light') ? saved : 'light';
+          document.documentElement.setAttribute('data-theme', theme);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#0d1117' : '#f3efe6');
+        } catch (e) {}
+      })();
+    </script>
     <script src="https://accounts.google.com/gsi/client" async defer></script>
-    <script type="module" crossorigin src="/assets/index-BWN5rcRu.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-BrD-rXlO.css">
+    <script type="module" crossorigin src="/assets/index-CqW46Jlu.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BVBVz444.css">
   </head>
   <body>
     <div id="root"></div>

@@ -1,6 +1,7 @@
 // src/components/Header.jsx — Institutional Trading Terminal Header
 import React, { useRef, useEffect } from 'react';
 import AccountSwitcher from './AccountSwitcher';
+import { useTheme } from '../context/ThemeContext';
 
 export default function Header({
   connected,
@@ -16,6 +17,7 @@ export default function Header({
   onSignOutAll,
   onToggleOrderHistory
 }) {
+  const { isDark, toggleTheme } = useTheme();
   const running = engine?.state !== undefined;
   const spotPrice = engine?.last_close ? Number(engine.last_close).toFixed(2) : '4050.20';
   const spread = engine?.spread !== undefined ? Number(engine.spread).toFixed(2) : '0.20';
@@ -102,8 +104,35 @@ export default function Header({
         <span className="engine-mode-tag mono">M1 Scalp · 200 EMA</span>
       </div>
 
-      {/* ── Right: Status & Account Controls ── */}
+      {/* ── Right: Theme Toggle, Status & Account Controls ── */}
       <div className="header-right">
+        <button
+          type="button"
+          className={`theme-toggle-btn ${isDark ? 'dark' : 'light'}`}
+          onClick={toggleTheme}
+          title={isDark ? 'Switch to Light Mode (default will be saved)' : 'Switch to Dark Mode (default will be saved)'}
+          aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+        >
+          {isDark ? (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2" />
+              <path d="M12 20v2" />
+              <path d="m4.93 4.93 1.41 1.41" />
+              <path d="m17.66 17.66 1.41 1.41" />
+              <path d="M2 12h2" />
+              <path d="M20 12h2" />
+              <path d="m6.34 17.66-1.41 1.41" />
+              <path d="m19.07 4.93-1.41 1.41" />
+            </svg>
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+          )}
+          <span className="theme-toggle-label">{isDark ? 'Light' : 'Dark'}</span>
+        </button>
+
         <div className={`ws-status ${connected ? '' : 'disconnected'}`}>
           <div className="live-dot" />
           <span>{connected ? 'Live' : 'Offline'}</span>

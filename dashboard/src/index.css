@@ -1790,3 +1790,576 @@ body {
   overflow: auto;
   padding: 14px 20px 24px;
 }
+
+/* ── Theme Toggle Button (Header) ── */
+.theme-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid #cbb994;
+  background: linear-gradient(180deg, #faf6ed 0%, #ebe1cd 100%);
+  color: #3a2f1e;
+  box-shadow: 0 1px 2px rgba(60, 40, 15, 0.08);
+  transition: all var(--dur-fast) var(--ease);
+}
+
+.theme-toggle-btn:hover {
+  border-color: #9e7529;
+  color: #1e1b16;
+}
+
+.theme-toggle-label {
+  line-height: 1;
+}
+
+/* ============================================================
+   INSTITUTIONAL DARK MODE (Slate Navy · Emerald · Subtle Gold)
+   Matches reference dark terminal UI while keeping Light untouched
+   ============================================================ */
+html[data-theme="dark"] {
+  --bg-base:        #0d1117;
+  --bg-card:        #161d26;
+  --bg-card2:       #12171f;
+  --bg-card-hover:  #1f2835;
+  --border:         #27313f;
+  --border-subtle:  rgba(148, 163, 184, 0.16);
+  --border-gold:    #364457;
+
+  --champagne-gold: linear-gradient(180deg, #181f29 0%, #12171f 100%);
+  --champagne-chart: linear-gradient(180deg, #171e27 0%, #12171f 100%);
+  --dark-bronze:    linear-gradient(180deg, #1b222c 0%, #141a22 100%);
+  --dark-bronze-inset: linear-gradient(180deg, #11161d 0%, #0d1117 100%);
+
+  --accent:         #c9a459;
+  --accent-dim:     #a07e3d;
+  --green:          #34b37e;
+  --green-bright:   #4ade80;
+  --red:            #e05252;
+  --amber:          #f59e0b;
+  --cyan:           #38bdf8;
+
+  --text-1:         #e6edf3;
+  --text-2:         #a7b4c4;
+  --text-3:         #788598;
+  --text-gold:      #d9e2ec;
+}
+
+html[data-theme="dark"] body {
+  background-color: #0d1117;
+  background-image:
+    radial-gradient(ellipse at 50% 0%, rgba(46, 160, 115, 0.05) 0%, transparent 65%),
+    linear-gradient(180deg, #0d1117 0%, #0b0f14 100%);
+  color: var(--text-1);
+}
+
+/* Header & Ribbon */
+html[data-theme="dark"] .header {
+  background: linear-gradient(180deg, #161c24 0%, #11161d 100%);
+  border-bottom: 1px solid #232c38;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="dark"] .header-logo {
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .header-logo span {
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .hamburger-menu-btn {
+  background: #1b222c;
+  border-color: #2d3847;
+  box-shadow: none;
+}
+
+html[data-theme="dark"] .hamburger-menu-btn:hover {
+  background: #252f3d;
+  border-color: #46576e;
+}
+
+html[data-theme="dark"] .hamburger-lines span {
+  background-color: #c5d0de;
+}
+
+html[data-theme="dark"] .instrument-ticker-badge {
+  background: linear-gradient(180deg, #1c2430 0%, #141a23 100%);
+  border: 1px solid #2e3948;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+html[data-theme="dark"] .inst-name {
+  color: #8b98a9;
+}
+
+html[data-theme="dark"] .inst-price {
+  color: #34b37e;
+}
+
+html[data-theme="dark"] .inst-spread {
+  color: #9aa7b8;
+  border-left-color: #2e3948;
+}
+
+html[data-theme="dark"] .session-tag {
+  background: #18202a;
+  border-color: #293443;
+  color: #b7c3d2;
+}
+
+html[data-theme="dark"] .engine-mode-tag {
+  background: rgba(56, 189, 248, 0.08);
+  border-color: rgba(56, 189, 248, 0.25);
+  color: #60a5fa;
+}
+
+html[data-theme="dark"] .theme-toggle-btn {
+  background: #1a222d;
+  border-color: #2f3b4c;
+  color: #d6e0ec;
+  box-shadow: none;
+}
+
+html[data-theme="dark"] .theme-toggle-btn:hover {
+  background: #232d3b;
+  border-color: #4d5f78;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .ws-status {
+  background-color: #18202a;
+  border-color: #293443;
+  color: #c6d2e0;
+}
+
+html[data-theme="dark"] .status-pill {
+  background: #18202a;
+  border-color: #293443;
+  color: #34b37e;
+}
+
+html[data-theme="dark"] .status-pill.stopped {
+  color: #e05252;
+  background: rgba(224, 82, 82, 0.12);
+  border-color: rgba(224, 82, 82, 0.3);
+}
+
+html[data-theme="dark"] .profile-badge-btn {
+  background: linear-gradient(135deg, #253040 0%, #161d27 100%);
+  border-color: #38465a;
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .active-dot {
+  border-color: #11161d;
+}
+
+html[data-theme="dark"] .market-ribbon {
+  background: #0e1319;
+  border-bottom: 1px solid #202834;
+}
+
+html[data-theme="dark"] .ribbon-divider {
+  background-color: #252f3d;
+}
+
+/* KPI Strip */
+html[data-theme="dark"] .card {
+  background-color: #151c25;
+  border-color: #26303e;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+html[data-theme="dark"] .top-metric-card {
+  background: linear-gradient(180deg, #1a212b 0%, #141a22 100%);
+  border: 1px solid #273241;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+html[data-theme="dark"] .pnl-mini-track {
+  background-color: #232c39;
+}
+
+html[data-theme="dark"] .gauge-icon-container {
+  background: linear-gradient(180deg, #171e28 0%, #10151c 100%);
+  border: 1px solid #2d3848;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+/* Main Chart Panel */
+html[data-theme="dark"] .chart-panel-card {
+  background: linear-gradient(180deg, #171e27 0%, #12171f 100%);
+  border: 1px solid #273241;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="dark"] .chart-header {
+  border-bottom-color: #242e3b;
+}
+
+html[data-theme="dark"] .chart-tabs {
+  background: #0e1319;
+  border-color: #252f3d;
+}
+
+html[data-theme="dark"] .chart-tab-btn {
+  color: #8895a7;
+}
+
+html[data-theme="dark"] .chart-tab-btn.active {
+  background: #232d3b;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="dark"] .tf-chip {
+  background: #1a222c;
+  border-color: #2c3747;
+  color: #99a6b8;
+}
+
+html[data-theme="dark"] .tf-chip.active {
+  background: #293546;
+  border-color: #42536b;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .chart-telemetry-bar {
+  background: #12171f;
+  border-color: #252f3d;
+}
+
+html[data-theme="dark"] .telemetry-label {
+  color: #7d8b9e;
+}
+
+html[data-theme="dark"] .telemetry-val {
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .candlestick-canvas-wrapper {
+  background: linear-gradient(180deg, #10151c 0%, #0c1016 100%);
+  border: 1px solid #242e3c;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+html[data-theme="dark"] .chart-empty-state {
+  color: var(--text-3);
+}
+
+/* Bottom Performance Dock */
+html[data-theme="dark"] .dock-card {
+  background: #151b23;
+  border-color: #27313f;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+html[data-theme="dark"] .dock-header {
+  border-bottom-color: #232d3a;
+}
+
+html[data-theme="dark"] .dock-tabs {
+  background: #0f141a;
+  border-color: #252f3d;
+}
+
+html[data-theme="dark"] .dock-tab-btn {
+  color: #8895a7;
+}
+
+html[data-theme="dark"] .dock-tab-btn.active {
+  background: #232d3b;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="dark"] .dock-empty-state {
+  border-color: #293443;
+  background-color: #11161d;
+  color: var(--text-3);
+}
+
+html[data-theme="dark"] .metric-box {
+  background: linear-gradient(180deg, #1b222c 0%, #141a22 100%);
+  border: 1px solid #2b3646;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+html[data-theme="dark"] .metric-box-label {
+  color: #8b98a9;
+}
+
+html[data-theme="dark"] .metric-box-val {
+  color: #f0f4f8;
+}
+
+html[data-theme="dark"] .metric-box-val.positive {
+  color: var(--green);
+}
+
+html[data-theme="dark"] .metric-box-val.negative {
+  color: var(--red);
+}
+
+html[data-theme="dark"] .metric-box-sub {
+  color: #6f7c8e;
+}
+
+html[data-theme="dark"] .session-pill-box {
+  background: #12171f;
+  border: 1px solid #273241;
+  box-shadow: none;
+}
+
+html[data-theme="dark"] .session-pill-box span {
+  color: #cbd5e1 !important;
+}
+
+html[data-theme="dark"] .stream-feed {
+  background-color: #10151c;
+  border-color: #252f3d;
+}
+
+html[data-theme="dark"] .stream-time {
+  color: #6f7d90;
+}
+
+html[data-theme="dark"] .stream-badge.info { background: rgba(56, 189, 248, 0.14); color: #60a5fa; }
+html[data-theme="dark"] .stream-badge.ok   { background: rgba(52, 179, 126, 0.14); color: #34b37e; }
+html[data-theme="dark"] .stream-badge.neutral { background: rgba(148, 163, 184, 0.14); color: #9aa7b8; }
+
+html[data-theme="dark"] .stream-msg {
+  color: #d6e0ec;
+}
+
+/* AI Execution Desk */
+html[data-theme="dark"] .desk-card {
+  background: linear-gradient(180deg, #181f29 0%, #131921 100%);
+  border: 1px solid #283241;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 26px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="dark"] .desk-subpanel {
+  background: #12171f;
+  border-color: #242d3b;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.02);
+}
+
+html[data-theme="dark"] .gate-badge {
+  background: #17202b;
+  border-color: #2c3849;
+}
+
+html[data-theme="dark"] .gate-badge.approved {
+  color: #34b37e;
+}
+
+html[data-theme="dark"] .needle-pointer {
+  border-top-color: #d9e2ec;
+}
+
+html[data-theme="dark"] .feature-chip {
+  background: #1a222c;
+  border-color: #2c3747;
+  color: #b7c3d2;
+}
+
+html[data-theme="dark"] .text-link-btn {
+  color: #60a5fa;
+}
+
+html[data-theme="dark"] .radar-cell {
+  background: linear-gradient(180deg, #1c2430 0%, #151b24 100%);
+  border: 1px solid #2d3848;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+html[data-theme="dark"] .radar-label {
+  color: #8492a6;
+}
+
+html[data-theme="dark"] .risk-chip {
+  background: #1b222c;
+  border-color: #2d3848;
+  color: #9ba8ba;
+}
+
+html[data-theme="dark"] .risk-chip.active {
+  background: #273242;
+  border-color: #52647d;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .risk-slider {
+  accent-color: #c9a459;
+}
+
+html[data-theme="dark"] .lot-calc-strip {
+  background: #10151c;
+  border-color: #26303d;
+  color: #d9e2ec;
+}
+
+html[data-theme="dark"] .lot-calc-strip span {
+  color: #d9e2ec !important;
+}
+
+html[data-theme="dark"] .action-btn-buy {
+  background: linear-gradient(180deg, #2e8e5d 0%, #226b46 100%);
+  border-color: #39a56e;
+  box-shadow: 0 4px 12px rgba(34, 107, 70, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+html[data-theme="dark"] .action-btn-sell {
+  background: linear-gradient(180deg, #ad3934 0%, #862521 100%);
+  border-color: #c44842;
+  box-shadow: 0 4px 12px rgba(134, 37, 33, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+html[data-theme="dark"] .action-btn-flatten {
+  background: linear-gradient(180deg, #252e3a 0%, #1a212b 100%);
+  color: #e6edf3;
+  border-color: #384659;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="dark"] .active-orders-dock {
+  background: #0f141b;
+  border: 1px solid #26303d;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+html[data-theme="dark"] .active-orders-header {
+  border-bottom-color: #222b37;
+}
+
+html[data-theme="dark"] .active-orders-badge {
+  background: #1c2430;
+  border-color: #313e50;
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .active-orders-title,
+html[data-theme="dark"] .radar-status-item {
+  color: #b8c4d3;
+}
+
+html[data-theme="dark"] .limit-badge { color: #fbbf24; }
+html[data-theme="dark"] .limit-time-tag { color: #fde68a; background: rgba(245, 158, 11, 0.16); }
+html[data-theme="dark"] .limit-alert-desc { color: #cbd5e1; }
+html[data-theme="dark"] .boost-limit-btn { background: #1c2430; border-color: #b47818; color: #fbbf24; }
+html[data-theme="dark"] .reset-count-btn { background: #1a222c; border-color: #384659; color: #d9e2ec; }
+html[data-theme="dark"] .cooldown-badge { color: #38bdf8; }
+html[data-theme="dark"] .cooldown-timer { color: #bae6fd; }
+html[data-theme="dark"] .cooldown-note { color: #94a3b8; }
+
+/* Tables, Dropdown, Toast, Drawer & Auth */
+html[data-theme="dark"] .terminal-table th {
+  color: #7d8b9e;
+  border-bottom-color: #252f3d;
+}
+
+html[data-theme="dark"] .terminal-table td {
+  border-bottom-color: #1f2835;
+  color: #dce4ee;
+}
+
+html[data-theme="dark"] .toast-notification {
+  background-color: #161d26;
+  border-color: #303c4d;
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .account-switcher-dropdown {
+  background: #161d26;
+  border-color: #303c4d;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.55);
+}
+
+html[data-theme="dark"] .switcher-avatar {
+  background: linear-gradient(135deg, #253040 0%, #161d27 100%);
+  border-color: #38465a;
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .switcher-divider {
+  border-top: 1px solid #26303d;
+}
+
+html[data-theme="dark"] .order-drawer-backdrop {
+  background: rgba(5, 8, 13, 0.68);
+}
+
+html[data-theme="dark"] .order-drawer-panel {
+  background: linear-gradient(180deg, #161d26 0%, #11161d 100%);
+  border-right-color: #2c3849;
+  box-shadow: 12px 0 40px rgba(0, 0, 0, 0.6);
+}
+
+html[data-theme="dark"] .order-drawer-header {
+  background: #11161d;
+  border-bottom-color: #273241;
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .order-drawer-count {
+  color: #c9a459;
+}
+
+html[data-theme="dark"] .order-drawer-sub {
+  color: #8b98a9;
+}
+
+html[data-theme="dark"] .order-drawer-close {
+  background: #1c2430;
+  border-color: #313e50;
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .order-drawer-toolbar {
+  background: #12171f;
+  border-bottom-color: #252f3d;
+}
+
+html[data-theme="dark"] .auth-card {
+  background-color: #161d26;
+  border-color: #2e3b4e;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+}
+
+html[data-theme="dark"] .form-input {
+  background-color: #0e1319;
+  border-color: #293443;
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .form-input:focus {
+  border-color: #34b37e;
+}
+
+html[data-theme="dark"] .auth-btn {
+  background: linear-gradient(180deg, #2b8a57 0%, #206841 100%);
+  border-color: #36a168;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .google-btn {
+  background-color: #1b222c;
+  border-color: #2f3b4c;
+  color: #e6edf3;
+}
+
+html[data-theme="dark"] .auth-separator::before,
+html[data-theme="dark"] .auth-separator::after {
+  border-bottom-color: #273241;
+}
+
+html[data-theme="dark"] .saved-account-card {
+  background: #12171f;
+  border-color: #293443;
+}
