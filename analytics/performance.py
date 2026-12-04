@@ -16,7 +16,7 @@ def _fetch(sql: str, params: tuple = ()) -> list:
         conn.close()
 
 
-def get_summary(user_id: int | None = None) -> dict:
+def get_summary(user_id: int | None = None, is_paper: int | None = None) -> dict:
     sql = """
         SELECT COUNT(*) t,
                SUM(pnl>0) w,
@@ -27,12 +27,15 @@ def get_summary(user_id: int | None = None) -> dict:
                ROUND(SUM(CASE WHEN pnl<=0 THEN ABS(pnl) ELSE 0 END),2) gl
         FROM trades WHERE exit_time IS NOT NULL
     """
-    params = ()
+    params: list = []
     if user_id is not None:
         sql += " AND user_id = ?"
-        params = (user_id,)
+        params.append(user_id)
+    if is_paper is not None:
+        sql += " AND is_paper = ?"
+        params.append(int(is_paper))
         
-    rows = _fetch(sql, params)
+    rows = _fetch(sql, tuple(params))
     if not rows or not rows[0]["t"]:
         return {}
     r = rows[0]
@@ -47,19 +50,22 @@ def get_summary(user_id: int | None = None) -> dict:
     }
 
 
-def get_by_session(user_id: int | None = None) -> dict:
+def get_by_session(user_id: int | None = None, is_paper: int | None = None) -> dict:
     sql = """
         SELECT COALESCE(session,'UNKNOWN') s, COUNT(*) t,
                SUM(pnl>0) w
         FROM trades WHERE exit_time IS NOT NULL
     """
-    params = ()
+    params: list = []
     if user_id is not None:
         sql += " AND user_id = ?"
-        params = (user_id,)
+        params.append(user_id)
+    if is_paper is not None:
+        sql += " AND is_paper = ?"
+        params.append(int(is_paper))
     sql += " GROUP BY s"
     
-    rows = _fetch(sql, params)
+    rows = _fetch(sql, tuple(params))
     return {
         r["s"]: {"total": r["t"], "wins": r["w"] or 0,
                  "win_rate": round((r["w"] or 0) / r["t"] * 100, 1)}
@@ -67,7 +73,7 @@ def get_by_session(user_id: int | None = None) -> dict:
     }
 
 
-def get_by_score(user_id: int | None = None) -> dict:
+def get_by_score(user_id: int | None = None, is_paper: int | None = None) -> dict:
     sql = """
         SELECT CASE WHEN score>=90 THEN '90-100'
                     WHEN score>=80 THEN '80-89'
@@ -76,13 +82,16 @@ def get_by_score(user_id: int | None = None) -> dict:
                COUNT(*) t, SUM(pnl>0) w
         FROM trades WHERE exit_time IS NOT NULL AND score IS NOT NULL
     """
-    params = ()
+    params: list = []
     if user_id is not None:
         sql += " AND user_id = ?"
-        params = (user_id,)
+        params.append(user_id)
+    if is_paper is not None:
+        sql += " AND is_paper = ?"
+        params.append(int(is_paper))
     sql += " GROUP BY sr ORDER BY sr DESC"
     
-    rows = _fetch(sql, params)
+    rows = _fetch(sql, tuple(params))
     return {
         r["sr"]: {"total": r["t"], "wins": r["w"] or 0,
                   "win_rate": round((r["w"] or 0) / r["t"] * 100, 1)}
@@ -90,18 +99,21 @@ def get_by_score(user_id: int | None = None) -> dict:
     }
 
 
-def get_by_regime(user_id: int | None = None) -> dict:
+def get_by_regime(user_id: int | None = None, is_paper: int | None = None) -> dict:
     sql = """
         SELECT COALESCE(regime,'UNKNOWN') rg, COUNT(*) t, SUM(pnl>0) w
         FROM trades WHERE exit_time IS NOT NULL
     """
-    params = ()
+    params: list = []
     if user_id is not None:
         sql += " AND user_id = ?"
-        params = (user_id,)
+        params.append(user_id)
+    if is_paper is not None:
+        sql += " AND is_paper = ?"
+        params.append(int(is_paper))
     sql += " GROUP BY rg"
     
-    rows = _fetch(sql, params)
+    rows = _fetch(sql, tuple(params))
     return {
         r["rg"]: {"total": r["t"], "wins": r["w"] or 0,
                   "win_rate": round((r["w"] or 0) / r["t"] * 100, 1)}

@@ -495,24 +495,14 @@ def _get_session() -> str:
 
 def _get_point_value_per_lot(symbol: str, ref_price: float | None = None) -> float:
     """Return account-currency P&L for a 1.00 price-point move on 1.0 lot (e.g. ~10268 INR vs 100 USD)."""
-    if getattr(config, "PAPER_TRADING", True):
-        return 100.0
-    calc_profit = getattr(mt5, "order_calc_profit", None)
-    tick_fn = getattr(mt5, "symbol_info_tick", None)
-    if calc_profit is None or tick_fn is None:
-        return 100.0
-    try:
-        p = ref_price
-        if p is None:
-            t = tick_fn(symbol)
-            p = float(getattr(t, "ask", 0.0) or getattr(t, "bid", 0.0)) if t else 0.0
-        if p and p > 0:
-            val = calc_profit(getattr(mt5, "ORDER_TYPE_BUY", 0), symbol, 1.0, p, p + 1.0)
-            if val is not None and abs(float(val)) > 1.0:
-                return abs(float(val))
-    except Exception:
-        pass
-    return 100.0
+    from utils.mt5_ledger import get_point_value_per_lot
+
+    return get_point_value_per_lot(
+        symbol,
+        ref_price=ref_price,
+        mt5_mod=mt5,
+        is_paper=bool(getattr(config, "PAPER_TRADING", True)),
+    )
 
 
 def _cap_lot_for_margin(order_type: int, symbol: str, lot: float, price: float) -> float:
@@ -563,6 +553,14 @@ def _get_mt5_closed_deal_info(ticket: int | None, fallback_pnl: float, fallback_
     return float(fallback_pnl), float(fallback_price), "SL/TP"
 
 
+def _get_effective_stats(user_id: int) -> dict:
+    """Return live MT5 deal-derived stats when PAPER_TRADING=False, else SQLite stats."""
+    if config and not getattr(config, "PAPER_TRADING", True) and getattr(mt5, "history_deals_get", None):
+        from utils.mt5_ledger import fetch_mt5_closed_trades, compute_stats_from_trades
+        return compute_stats_from_trades(fetch_mt5_closed_trades(mt5_mod=mt5))
+    return load_stats(user_id=user_id)
+
+
 def calculate_lot(
     atr: float,
     score: int,
@@ -595,7 +593,7 @@ def calculate_lot(
     conviction_mult = max(0.6, min(float(conviction), 1.25))
     multiplier = min(multiplier * conviction_mult * rf_sizing_mult, 1.15)
 
-    stats = load_stats(user_id=user_id)
+    stats = _get_effective_stats(user_id)
     if stats["loss_streak"] >= 3:   multiplier *= 0.60
     elif stats["loss_streak"] == 2: multiplier *= 0.80
     return round(max(base_lot * multiplier, 0.01), 2)
@@ -784,7 +782,7 @@ def _handle_trade_closed(
         session      = _get_session(),
         user_id      = user_id,
     )
-    stats = load_stats(user_id=user_id)
+    stats = _get_effective_stats(user_id)
     user_name = f"User {user_id}"
     try:
         with _raw_conn() as conn:
@@ -1291,13 +1289,14 @@ def _tick() -> None:
         # Fallback to active user
         active_users = [{"user_id": 4, "name": "Abusahil", "risk_multiplier": 2.0}]
 
+    command_users = list(active_users)
     if not config.PAPER_TRADING and len(active_users) > 1:
         acc_info = mt5.account_info() if getattr(mt5, "account_info", None) else None
         active_login = getattr(acc_info, "login", None) if acc_info else None
         matched = [u for u in active_users if active_login and u.get("mt5_login") == active_login]
         active_users = matched[:1] if matched else active_users[:1]
 
-    for user in active_users:
+    for user in command_users:
         user_id = user["user_id"]
         risk_multiplier = user["risk_multiplier"]
         ustate = _get_user_state(user_id)
@@ -1401,7 +1400,7 @@ def _tick() -> None:
                 _realtime_manage_positions(active_users, price)
             primary_uid = active_users[0]["user_id"] if active_users else 4
             u_main = _get_user_state(primary_uid)
-            stats_main = load_stats(user_id=primary_uid)
+            stats_main = _get_effective_stats(primary_uid)
             current_max = getattr(config, "MAX_TRADES_PER_DAY", MAX_TRADES_PER_DAY or 12)
             limit_reached_flag = stats_main["today_trades"] >= current_max
             ltt_main = u_main.get("last_trade_time")
@@ -1654,11 +1653,15 @@ def _tick() -> None:
                 ustate["peak_profit"] = 0.0
 
         # ── User-specific Daily Limits & Cooldown ─────────────
-        stats = load_stats(user_id=user_id)
+        stats = _get_effective_stats(user_id)
         current_max_trades = getattr(config, "MAX_TRADES_PER_DAY", MAX_TRADES_PER_DAY or 12)
         is_limit_reached = stats["today_trades"] >= current_max_trades
-        is_loss_locked = check_daily_lock(DAILY_LOSS_LIMIT, user_id=user_id)
-        is_profit_locked = check_profit_lock(DAILY_PROFIT_TARGET, user_id=user_id)
+        if config and not getattr(config, "PAPER_TRADING", True) and getattr(mt5, "history_deals_get", None):
+            is_loss_locked = DAILY_LOSS_LIMIT is not None and stats["today_pnl"] <= float(DAILY_LOSS_LIMIT)
+            is_profit_locked = DAILY_PROFIT_TARGET is not None and stats["today_pnl"] >= float(DAILY_PROFIT_TARGET)
+        else:
+            is_loss_locked = check_daily_lock(DAILY_LOSS_LIMIT, user_id=user_id)
+            is_profit_locked = check_profit_lock(DAILY_PROFIT_TARGET, user_id=user_id)
 
         ltt = ustate.get("last_trade_time")
         req_cd = ustate.get("custom_cooldown", COOLDOWN_SECONDS or 30)
@@ -1844,7 +1847,7 @@ def _tick() -> None:
     try:
         primary_uid = active_users[0]["user_id"] if active_users else 4
         u_main = _get_user_state(primary_uid)
-        stats_main = load_stats(user_id=primary_uid)
+        stats_main = _get_effective_stats(primary_uid)
         current_max = getattr(config, "MAX_TRADES_PER_DAY", MAX_TRADES_PER_DAY or 12)
         ltt_main = u_main.get("last_trade_time")
         req_cd_main = u_main.get("custom_cooldown", COOLDOWN_SECONDS or 30)

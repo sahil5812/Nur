@@ -34,6 +34,12 @@ import shared_state
 from database.db import init_db, _raw_conn
 from database.stats_db import load_stats
 from analytics.performance import get_summary, get_by_session, get_by_score, get_by_regime
+from utils.mt5_ledger import (
+    fetch_mt5_closed_trades,
+    compute_stats_from_trades,
+    compute_equity_from_trades,
+    compute_analytics_from_trades,
+)
 import api.auth as auth
 from api.auth import get_current_user
 
@@ -172,17 +178,29 @@ def shutdown():
 
 
 def load_stats_with_balance(user_id: int):
-    base_stats = dict(load_stats(user_id=user_id))
     import MetaTrader5 as mt5
     balance = 5000.0
     equity = 5000.0
+    open_count_mt5 = 0
     currency = "INR" if getattr(config, "DAILY_LOSS_LIMIT", -50) <= -200 else "USD"
+    point_val = 100.0
     if mt5.initialize():
         acc = mt5.account_info()
         if acc:
             balance = acc.balance
             equity = acc.equity
             currency = getattr(acc, "currency", currency) or currency
+        if not config.PAPER_TRADING:
+            open_pos_list = mt5.positions_get(symbol=config.SYMBOL) or []
+            open_count_mt5 = len(open_pos_list)
+            from utils.mt5_ledger import get_point_value_per_lot
+            point_val = get_point_value_per_lot(config.SYMBOL, mt5_mod=mt5, is_paper=False)
+
+    if config.PAPER_TRADING:
+        base_stats = dict(load_stats(user_id=user_id))
+    else:
+        mt5_trades = fetch_mt5_closed_trades(mt5)
+        base_stats = compute_stats_from_trades(mt5_trades)
 
     curr_upper = currency.upper()
     curr_symbols = {
@@ -200,6 +218,7 @@ def load_stats_with_balance(user_id: int):
     symbol = curr_symbols.get(curr_upper, curr_upper + " ")
     base_stats["currency"] = curr_upper
     base_stats["currency_symbol"] = symbol
+    base_stats["point_value"] = round(point_val, 2)
     base_stats["daily_loss_limit"] = config.DAILY_LOSS_LIMIT
     base_stats["daily_profit_target"] = config.DAILY_PROFIT_TARGET
     base_stats["max_daily_trades"] = getattr(config, "MAX_TRADES_PER_DAY", 12)
@@ -223,8 +242,9 @@ def load_stats_with_balance(user_id: int):
         base_stats["open_positions"] = open_count
         base_stats["equity"] = round(base_stats["balance"] + floating_pnl, 2)
     else:
-        base_stats["balance"] = balance
-        base_stats["equity"] = equity
+        base_stats["balance"] = round(balance, 2)
+        base_stats["equity"] = round(equity, 2)
+        base_stats["open_positions"] = open_count_mt5
 
     return base_stats
 
@@ -253,9 +273,21 @@ def trades(
     direction: str | None = None,
     current_user: dict = Depends(get_current_user),
 ):
+    if not config.PAPER_TRADING:
+        mt5_trades = fetch_mt5_closed_trades()
+        if direction:
+            dir_u = direction.upper()
+            mt5_trades = [t for t in mt5_trades if t.get("direction") == dir_u]
+        return {
+            "total": len(mt5_trades),
+            "limit": limit,
+            "offset": offset,
+            "trades": mt5_trades[offset:offset + limit],
+        }
+
     conn = _raw_conn()
     try:
-        base_sql = "FROM trades WHERE exit_time IS NOT NULL AND user_id = ?"
+        base_sql = "FROM trades WHERE exit_time IS NOT NULL AND is_paper = 1 AND user_id = ?"
         params: list = [current_user["id"]]
         if direction:
             base_sql += " AND direction = ?"
@@ -280,12 +312,15 @@ def trades(
 @app.get("/api/equity")
 def equity(current_user: dict = Depends(get_current_user)):
     """Returns cumulative PnL data points for the equity curve chart."""
+    if not config.PAPER_TRADING:
+        return compute_equity_from_trades(fetch_mt5_closed_trades())
+
     conn = _raw_conn()
     try:
         rows = conn.execute("""
             SELECT exit_time, pnl
             FROM trades
-            WHERE exit_time IS NOT NULL AND user_id = ?
+            WHERE exit_time IS NOT NULL AND is_paper = 1 AND user_id = ?
             ORDER BY exit_time ASC
         """, (current_user["id"],)).fetchall()
 
@@ -374,29 +409,26 @@ def get_market_chart(symbol: str = None, timeframe: str = "M1", count: int = 40)
     }
 
 
-@app.get("/api/analytics")
-def analytics(current_user: dict = Depends(get_current_user)):
-    user_id = current_user["id"]
-    summary_raw = get_summary(user_id=user_id)
+def _build_analytics_payload(user_id: int) -> dict:
+    if not config.PAPER_TRADING:
+        return compute_analytics_from_trades(fetch_mt5_closed_trades())
+
+    summary_raw = get_summary(user_id=user_id, is_paper=1)
     if not summary_raw:
-        summary_mapped = {
-            "total": 0,
-            "wins": 0,
-            "losses": 0,
-            "win_rate": 0.0,
-            "profit_factor": 0.0,
-            "avg_pnl": 0.0,
-            "best": 0.0,
-            "worst": 0.0,
+        return {
+            "summary": {
+                "total": 0, "wins": 0, "losses": 0, "win_rate": 0.0,
+                "profit_factor": 0.0, "avg_pnl": 0.0, "best": 0.0, "worst": 0.0,
+            },
+            "by_session": {},
+            "by_score": {},
+            "by_regime": {},
         }
-        by_session = {}
-        by_score = {}
-        by_regime = {}
-    else:
-        pf = summary_raw.get("profit_factor", 0.0)
-        if pf == float("inf"):
-            pf = 999.0  # safe numerical fallback to avoid JSON serialization of Infinity
-        summary_mapped = {
+    pf = summary_raw.get("profit_factor", 0.0)
+    if pf == float("inf"):
+        pf = 999.0
+    return {
+        "summary": {
             "total": summary_raw.get("total", 0),
             "wins": summary_raw.get("wins", 0),
             "losses": summary_raw.get("losses", 0),
@@ -405,17 +437,16 @@ def analytics(current_user: dict = Depends(get_current_user)):
             "avg_pnl": summary_raw.get("avg_pnl", 0.0),
             "best": summary_raw.get("best", 0.0),
             "worst": summary_raw.get("worst", 0.0),
-        }
-        by_session = get_by_session(user_id=user_id)
-        by_score = get_by_score(user_id=user_id)
-        by_regime = get_by_regime(user_id=user_id)
-
-    return {
-        "summary":    summary_mapped,
-        "by_session": by_session,
-        "by_score":   by_score,
-        "by_regime":  by_regime,
+        },
+        "by_session": get_by_session(user_id=user_id, is_paper=1),
+        "by_score": get_by_score(user_id=user_id, is_paper=1),
+        "by_regime": get_by_regime(user_id=user_id, is_paper=1),
     }
+
+
+@app.get("/api/analytics")
+def analytics(current_user: dict = Depends(get_current_user)):
+    return _build_analytics_payload(current_user["id"])
 
 
 _LAST_VALID_ENGINE_STATUS: dict | None = None
@@ -487,30 +518,23 @@ def open_positions(current_user: dict = Depends(get_current_user)):
     else:
         import MetaTrader5 as mt5
         if mt5.initialize():
-            positions = mt5.positions_get(symbol=config.SYMBOL)
+            positions = mt5.positions_get(symbol=config.SYMBOL) or mt5.positions_get()
             if positions:
                 for pos in positions:
                     comment = getattr(pos, "comment", "")
-                    belongs = False
-                    if f"NUR SaaS {user_id}" in comment or comment == f"NUR SaaS {user_id}":
-                        belongs = True
-                    elif user_id == 1 and (not comment or "NUR BOT" in comment):
-                        belongs = True
-                    
-                    if belongs:
-                        positions_list.append({
-                            "ticket": pos.ticket,
-                            "type": pos.type,
-                            "symbol": pos.symbol,
-                            "volume": pos.volume,
-                            "price_open": pos.price_open,
-                            "price_current": pos.price_current,
-                            "profit": pos.profit,
-                            "sl": pos.sl,
-                            "tp": pos.tp,
-                            "magic": getattr(pos, "magic", 0),
-                            "comment": comment
-                        })
+                    positions_list.append({
+                        "ticket": pos.ticket,
+                        "type": pos.type,
+                        "symbol": pos.symbol,
+                        "volume": pos.volume,
+                        "price_open": pos.price_open,
+                        "price_current": pos.price_current,
+                        "profit": pos.profit,
+                        "sl": pos.sl,
+                        "tp": pos.tp,
+                        "magic": getattr(pos, "magic", 0),
+                        "comment": comment
+                    })
     return positions_list
 
 
@@ -814,6 +838,15 @@ def close_all_endpoint(request: dict | None = None, current_user: dict = Depends
                 paper_file.write_text("[]")
             except Exception:
                 pass
+    else:
+        import MetaTrader5 as mt5
+        import bot_engine
+        if mt5.initialize():
+            for pos in (mt5.positions_get(symbol=config.SYMBOL) or []):
+                pnl_p = float(getattr(pos, "profit", 0.0) or 0.0)
+                if bot_engine.close_position_mt5(pos):
+                    closed += 1
+                    total_pnl += pnl_p
     force_update_event.set()
     return {"status": "OK", "closed": closed, "total_pnl": round(total_pnl, 2)}
 
@@ -870,6 +903,14 @@ def close_ticket_endpoint(ticket: int, request: dict | None = None, current_user
                 paper_file.write_text(json.dumps(remaining, indent=2))
             except Exception:
                 pass
+    else:
+        import MetaTrader5 as mt5
+        import bot_engine
+        if mt5.initialize():
+            for pos in (mt5.positions_get(ticket=ticket) or []):
+                pnl_val = round(float(getattr(pos, "profit", 0.0) or 0.0), 2)
+                if bot_engine.close_position_mt5(pos):
+                    closed += 1
     force_update_event.set()
     return {"status": "OK", "closed": closed, "ticket": ticket, "pnl": round(pnl_val, 2)}
 
@@ -1016,83 +1057,52 @@ async def ws_live(websocket: WebSocket, token: str | None = Query(default=None))
                         "environment_mode": "PAPER" if config.PAPER_TRADING else "LIVE",
                     })
 
-                # 2. Check for trade additions/deletions to determine cache invalidation
-                trade_check = conn.execute("""
-                    SELECT MAX(id) as max_id, COUNT(id) as count 
-                    FROM trades 
-                    WHERE user_id = ?
-                """, (user_id,)).fetchone()
-                trade_state_key = (trade_check["max_id"], trade_check["count"])
+                if not config.PAPER_TRADING:
+                    mt5_trades = fetch_mt5_closed_trades()
+                    mt5_key = ("MT5", len(mt5_trades), mt5_trades[0]["id"] if mt5_trades else 0)
+                    if mt5_key != cached_trade_state_key or cached_equity is None:
+                        cached_trade_state_key = mt5_key
+                        cached_equity = compute_equity_from_trades(mt5_trades)
+                        cached_recent_trades = mt5_trades[:20]
+                        cached_analytics = compute_analytics_from_trades(mt5_trades)
+                else:
+                    # 2. Check for Paper trade additions/deletions to determine cache invalidation
+                    trade_check = conn.execute("""
+                        SELECT MAX(id) as max_id, COUNT(id) as count 
+                        FROM trades 
+                        WHERE is_paper = 1 AND user_id = ?
+                    """, (user_id,)).fetchone()
+                    trade_state_key = ("PAPER", trade_check["max_id"], trade_check["count"])
 
-                # 3. If database state changes (or first run), reload analytics cache
-                if trade_state_key != cached_trade_state_key or cached_equity is None:
-                    cached_trade_state_key = trade_state_key
+                    # 3. If database state changes (or first run), reload analytics cache
+                    if trade_state_key != cached_trade_state_key or cached_equity is None:
+                        cached_trade_state_key = trade_state_key
 
-                    # Build equity curve data
-                    eq_rows = conn.execute("""
-                        SELECT exit_time, pnl FROM trades
-                        WHERE exit_time IS NOT NULL AND user_id = ?
-                        ORDER BY exit_time ASC
-                    """, (user_id,)).fetchall()
-                    cumulative = 0.0
-                    points = []
-                    for er in eq_rows:
-                        cumulative += er["pnl"] or 0
-                        points.append({
-                            "time": er["exit_time"],
-                            "pnl": round(er["pnl"] or 0, 2),
-                            "equity": round(cumulative, 2),
-                        })
-                    cached_equity = {"points": points, "total_pnl": round(cumulative, 2)}
+                        # Build equity curve data
+                        eq_rows = conn.execute("""
+                            SELECT exit_time, pnl FROM trades
+                            WHERE exit_time IS NOT NULL AND is_paper = 1 AND user_id = ?
+                            ORDER BY exit_time ASC
+                        """, (user_id,)).fetchall()
+                        cumulative = 0.0
+                        points = []
+                        for er in eq_rows:
+                            cumulative += er["pnl"] or 0
+                            points.append({
+                                "time": er["exit_time"],
+                                "pnl": round(er["pnl"] or 0, 2),
+                                "equity": round(cumulative, 2),
+                            })
+                        cached_equity = {"points": points, "total_pnl": round(cumulative, 2)}
 
-                    # Build recent trades list
-                    t_rows = conn.execute("""
-                        SELECT * FROM trades
-                        WHERE exit_time IS NOT NULL AND user_id = ?
-                        ORDER BY exit_time DESC LIMIT 20
-                    """, (user_id,)).fetchall()
-                    cached_recent_trades = [dict(tr) for tr in t_rows]
-
-                    # Build performance analytics data
-                    summary_raw = get_summary(user_id=user_id)
-                    if not summary_raw:
-                        summary_mapped = {
-                            "total": 0,
-                            "wins": 0,
-                            "losses": 0,
-                            "win_rate": 0.0,
-                            "profit_factor": 0.0,
-                            "avg_pnl": 0.0,
-                            "best": 0.0,
-                            "worst": 0.0,
-                        }
-                        by_session = {}
-                        by_score = {}
-                        by_regime = {}
-                    else:
-                        pf = summary_raw.get("profit_factor", 0.0)
-                        if pf == float("inf"):
-                            pf = 999.0  # safe numerical fallback
-                        summary_mapped = {
-                            "total": summary_raw.get("total", 0),
-                            "wins": summary_raw.get("wins", 0),
-                            "losses": summary_raw.get("losses", 0),
-                            "win_rate": summary_raw.get("win_rate", 0.0),
-                            "profit_factor": pf,
-                            "avg_pnl": summary_raw.get("avg_pnl", 0.0),
-                            "best": summary_raw.get("best", 0.0),
-                            "worst": summary_raw.get("worst", 0.0),
-                        }
-                        by_session = get_by_session(user_id=user_id)
-                        by_score = get_by_score(user_id=user_id)
-                        by_regime = get_by_regime(user_id=user_id)
-
-                    cached_analytics = {
-                        "summary":    summary_mapped,
-                        "by_session": by_session,
-                        "by_score":   by_score,
-                        "by_regime":  by_regime,
-                    }
+                        # Build recent trades list
+                        t_rows = conn.execute("""
+                            SELECT * FROM trades
+                            WHERE exit_time IS NOT NULL AND is_paper = 1 AND user_id = ?
+                            ORDER BY exit_time DESC LIMIT 20
+                        """, (user_id,)).fetchall()
+                        cached_recent_trades = [dict(tr) for tr in t_rows]
+                        cached_analytics = _build_analytics_payload(user_id)
             except Exception:
                 pass
             finally:

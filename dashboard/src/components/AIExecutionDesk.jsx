@@ -82,15 +82,16 @@ export default function AIExecutionDesk({ token, engine, stats }) {
   // Dynamic Lot Size Calculation
   const balance = stats?.balance || 5000.0;
   const atr = engine?.atr || 2.14;
+  const pointValue = Number(stats?.point_value || 100.0);
   const estimatedLot = useMemo(() => {
     const riskPercent = 1.0;
-    const slAtrMult = 1.5;
+    const slAtrMult = 2.2;
     const riskAmount = balance * (riskPercent / 100.0) * riskFactor;
-    const slDistance = Math.max(atr * slAtrMult, 1.0);
-    const baseLot = riskAmount / (slDistance * 100.0);
+    const slDistance = Math.max(atr * slAtrMult, 3.20);
+    const baseLot = riskAmount / (slDistance * pointValue);
     const lot = Math.round(Math.max(baseLot, 0.01) * 100) / 100;
     return lot.toFixed(2);
-  }, [balance, atr, riskFactor]);
+  }, [balance, atr, riskFactor, pointValue]);
 
   // Conviction and indicator values
   const rfProbRaw = engine?.rf_prob !== undefined ? Number(engine.rf_prob) : 0.48;
