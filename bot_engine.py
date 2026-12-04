@@ -493,6 +493,76 @@ def _get_session() -> str:
     return "ASIAN"
 
 
+def _get_point_value_per_lot(symbol: str, ref_price: float | None = None) -> float:
+    """Return account-currency P&L for a 1.00 price-point move on 1.0 lot (e.g. ~10268 INR vs 100 USD)."""
+    if getattr(config, "PAPER_TRADING", True):
+        return 100.0
+    calc_profit = getattr(mt5, "order_calc_profit", None)
+    tick_fn = getattr(mt5, "symbol_info_tick", None)
+    if calc_profit is None or tick_fn is None:
+        return 100.0
+    try:
+        p = ref_price
+        if p is None:
+            t = tick_fn(symbol)
+            p = float(getattr(t, "ask", 0.0) or getattr(t, "bid", 0.0)) if t else 0.0
+        if p and p > 0:
+            val = calc_profit(getattr(mt5, "ORDER_TYPE_BUY", 0), symbol, 1.0, p, p + 1.0)
+            if val is not None and abs(float(val)) > 1.0:
+                return abs(float(val))
+    except Exception:
+        pass
+    return 100.0
+
+
+def _cap_lot_for_margin(order_type: int, symbol: str, lot: float, price: float) -> float:
+    """Ensure requested lot fits safely inside free margin; returns 0.0 if even 0.01 lot exceeds safe free margin."""
+    if getattr(config, "PAPER_TRADING", True):
+        return lot
+    calc_margin = getattr(mt5, "order_calc_margin", None)
+    acc_fn = getattr(mt5, "account_info", None)
+    if calc_margin is None or acc_fn is None or price <= 0:
+        return lot
+    try:
+        acc = acc_fn()
+        free_margin = float(getattr(acc, "margin_free", 0.0)) if acc else 0.0
+        unit_margin = calc_margin(order_type, symbol, 1.0, price)
+        if free_margin <= 0 or unit_margin is None or float(unit_margin) <= 0:
+            return lot
+        margin_per_001 = float(unit_margin) * 0.01
+        if margin_per_001 > free_margin * 0.90:
+            return 0.0
+        max_safe_lot = math.floor(((free_margin * 0.65) / float(unit_margin)) * 100.0) / 100.0
+        return max(0.01, min(lot, max_safe_lot))
+    except Exception:
+        return lot
+
+
+def _get_mt5_closed_deal_info(ticket: int | None, fallback_pnl: float, fallback_price: float) -> tuple[float, float, str]:
+    """Fetch exact realized profit, exit price, and reason from MT5 history for a closed position."""
+    deals_fn = getattr(mt5, "history_deals_get", None)
+    if ticket is not None and deals_fn is not None:
+        try:
+            deals = deals_fn(position=ticket)
+            if deals:
+                closing = [d for d in deals if getattr(d, "entry", None) == getattr(mt5, "DEAL_ENTRY_OUT", 1)]
+                if closing:
+                    total_pnl = sum(float(getattr(d, "profit", 0.0)) + float(getattr(d, "swap", 0.0)) + float(getattr(d, "commission", 0.0)) for d in closing)
+                    last_deal = closing[-1]
+                    exit_px = float(getattr(last_deal, "price", fallback_price) or fallback_price)
+                    reason_code = getattr(last_deal, "reason", None)
+                    if reason_code == getattr(mt5, "DEAL_REASON_SL", 4):
+                        reason = "SL hit"
+                    elif reason_code == getattr(mt5, "DEAL_REASON_TP", 5):
+                        reason = "TP hit"
+                    else:
+                        reason = "SL/TP"
+                    return round(total_pnl, 2), exit_px, reason
+        except Exception:
+            pass
+    return float(fallback_pnl), float(fallback_price), "SL/TP"
+
+
 def calculate_lot(
     atr: float,
     score: int,
@@ -507,7 +577,8 @@ def calculate_lot(
     balance     = account.balance
     risk_amount = balance * (RISK_PERCENT / 100) * risk_multiplier
     sl_distance = _compute_sl_distance(atr)
-    base_lot    = risk_amount / (sl_distance * 100)
+    point_val   = _get_point_value_per_lot(SYMBOL)
+    base_lot    = risk_amount / (sl_distance * point_val)
     multiplier  = 1.10 if score >= 90 else 1.00 if score >= 75 else 0.75
 
     # Institutional Kelly Criterion & RF Meta-Filter Edge Scaling:
@@ -554,6 +625,10 @@ def send_order(
     lot   = calculate_lot(
         atr, score, user_id=user_id, risk_multiplier=risk_multiplier, conviction=conviction, rf_prob=rf_prob
     )
+    lot = _cap_lot_for_margin(order_type, SYMBOL, lot, price)
+    if lot <= 0:
+        logger.warning(f"send_order aborted for user {user_id}: insufficient free margin for minimum 0.01 lot")
+        return False
     side  = "BUY" if order_type == mt5.ORDER_TYPE_BUY else "SELL"
 
     ustate["entry_price"]     = price
@@ -598,8 +673,11 @@ def send_order(
         "magic": magic,
     }
     result = mt5.order_send(request)
-    if result.retcode != mt5.TRADE_RETCODE_DONE:
-        logger.error(f"Order FAILED for user {user_id} retcode={result.retcode}")
+    if result is None or result.retcode != mt5.TRADE_RETCODE_DONE:
+        logger.error(
+            f"Order FAILED for user {user_id} retcode={getattr(result, 'retcode', None)} "
+            f"comment={getattr(result, 'comment', mt5.last_error())}"
+        )
         return False
 
     ustate["ticket"] = result.order
@@ -953,14 +1031,15 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
 
     safe_atr = max(float(atr), 0.5)
     entry_price = ustate.get("entry_price") or getattr(user_position, "price_open", price)
+    point_val = _get_point_value_per_lot(SYMBOL, ref_price=price)
 
     # ── 1. Peak Profit Lock & RSI Extreme Reversal Profit-Take ──
-    peak_arm_threshold = safe_atr * PEAK_LOCK_ARM_ATR * user_position.volume * 100.0
+    peak_arm_threshold = safe_atr * PEAK_LOCK_ARM_ATR * user_position.volume * point_val
     if ustate["peak_profit"] >= peak_arm_threshold and user_position.profit > 0:
         if user_position.profit <= ustate["peak_profit"] * PEAK_LOCK_KEEP_RATIO:
             logger.info(
                 f"💎 User {user['name']} Peak Profit Lock triggered @ {price:.2f} | "
-                f"Booking +${user_position.profit:.2f} (peak was +${ustate['peak_profit']:.2f})"
+                f"Booking +{user_position.profit:.2f} (peak was +{ustate['peak_profit']:.2f})"
             )
             close_single_position(user_position, price, "Peak Profit Lock", user_id)
             return
@@ -969,31 +1048,35 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
         if ((is_buy and rsi >= 80.0) or (not is_buy and rsi <= 20.0)) and user_position.profit <= ustate["peak_profit"] * 0.85:
             logger.info(
                 f"🎯 User {user['name']} RSI Extreme Profit Lock (RSI={rsi:.1f}) @ {price:.2f} | "
-                f"Booking +${user_position.profit:.2f}"
+                f"Booking +{user_position.profit:.2f}"
             )
             close_single_position(user_position, price, "RSI Extreme Profit Lock", user_id)
             return
 
     # ── 2. Scale-Out Partial TP: Bank 50% Profit @ 1.0x ATR ──
     if not ustate.get("partial_tp_done", False):
-        scale_out_threshold = safe_atr * SCALE_OUT_ATR_MULT * user_position.volume * 100.0
+        scale_out_threshold = safe_atr * SCALE_OUT_ATR_MULT * user_position.volume * point_val
         if user_position.profit >= scale_out_threshold:
             half_lot = round(user_position.volume / 2.0, 2)
             if half_lot >= 0.01:
                 partial_pnl = 0.0
+                partial_ok = False
                 if config.PAPER_TRADING:
                     res = _paper.partial_close_position(user_position.ticket, half_lot, price, "Partial TP 50% [paper]")
                     if res:
                         partial_pnl = res[0]
+                        partial_ok = True
                 else:
                     close_type = mt5.ORDER_TYPE_SELL if user_position.type == mt5.ORDER_TYPE_BUY else mt5.ORDER_TYPE_BUY
+                    close_tick = mt5.symbol_info_tick(SYMBOL)
+                    close_px = (close_tick.bid if user_position.type == mt5.ORDER_TYPE_BUY else close_tick.ask) if close_tick else price
                     req = {
                         "action": mt5.TRADE_ACTION_DEAL,
                         "position": user_position.ticket,
                         "symbol": SYMBOL,
                         "volume": half_lot,
                         "type": close_type,
-                        "price": price,
+                        "price": close_px,
                         "deviation": DEVIATION,
                         "magic": getattr(user_position, "magic", 123456),
                         "comment": f"NUR Partial TP {user_id}",
@@ -1002,30 +1085,33 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
                     }
                     res_mt5 = mt5.order_send(req)
                     if res_mt5 and res_mt5.retcode == mt5.TRADE_RETCODE_DONE:
-                        partial_pnl = (price - entry_price) * half_lot * 100 if user_position.type == mt5.ORDER_TYPE_BUY else (entry_price - price) * half_lot * 100
+                        partial_ok = True
+                        price = close_px
+                        partial_pnl = (close_px - entry_price) * half_lot * point_val if user_position.type == mt5.ORDER_TYPE_BUY else (entry_price - close_px) * half_lot * point_val
 
-                _handle_trade_closed(partial_pnl, price, "Partial TP 50%", user_id=user_id, is_partial=True, partial_lot=half_lot)
-                ustate["partial_tp_done"] = True
-                be_sl = _compute_breakeven_sl(user_position.type, entry_price, safe_atr, price)
-                modify_sl(user_position, be_sl)
-                ustate["breakeven_done"] = True
-                # Scale peak_profit down to remaining open volume so Peak Profit Lock
-                # compares remaining lots fairly instead of against pre-scale-out peak
-                rem_ratio = user_position.volume / max(user_position.volume + half_lot, 0.01)
-                ustate["peak_profit"] = round(max(0.0, float(ustate.get("peak_profit", 0.0)) * rem_ratio), 2)
-                if config.PAPER_TRADING:
-                    user_position.partial_tp_done = True
-                    user_position.breakeven_done = True
-                    user_position.peak_profit = ustate["peak_profit"]
-                    _paper._save_state()
-                logger.info(
-                    f"User {user['name']} 🎯 Scale-Out 50% ({half_lot} lots) booked @ {price:.2f} | "
-                    f"Banked profit=+${partial_pnl:.2f} | Remaining {user_position.volume:.2f} lots locked at Breakeven {be_sl:.2f}"
-                )
+                if partial_ok:
+                    _handle_trade_closed(partial_pnl, price, "Partial TP 50%", user_id=user_id, is_partial=True, partial_lot=half_lot)
+                    ustate["partial_tp_done"] = True
+                    be_sl = _compute_breakeven_sl(user_position.type, entry_price, safe_atr, price)
+                    modify_sl(user_position, be_sl)
+                    ustate["breakeven_done"] = True
+                    # Scale peak_profit down to remaining open volume so Peak Profit Lock
+                    # compares remaining lots fairly instead of against pre-scale-out peak
+                    rem_ratio = user_position.volume / max(user_position.volume + half_lot, 0.01)
+                    ustate["peak_profit"] = round(max(0.0, float(ustate.get("peak_profit", 0.0)) * rem_ratio), 2)
+                    if config.PAPER_TRADING:
+                        user_position.partial_tp_done = True
+                        user_position.breakeven_done = True
+                        user_position.peak_profit = ustate["peak_profit"]
+                        _paper._save_state()
+                    logger.info(
+                        f"User {user['name']} 🎯 Scale-Out 50% ({half_lot} lots) booked @ {price:.2f} | "
+                        f"Banked profit=+{partial_pnl:.2f} | Remaining {user_position.volume:.2f} lots locked at Breakeven {be_sl:.2f}"
+                    )
 
     # ── 3. Breakeven Stop Loss: move SL past entry with cushion once gain > BREAKEVEN_ATR_MULT × ATR ──
     if not ustate.get("breakeven_done", False):
-        breakeven_threshold = safe_atr * BREAKEVEN_ATR_MULT * user_position.volume * 100.0
+        breakeven_threshold = safe_atr * BREAKEVEN_ATR_MULT * user_position.volume * point_val
         if user_position.profit >= breakeven_threshold:
             be_sl = _compute_breakeven_sl(user_position.type, entry_price, safe_atr, price)
             should_move = (
@@ -1086,7 +1172,10 @@ def _realtime_manage_positions(active_users: list[dict], live_price: float) -> N
         user_pos = pos_by_ticket.get(user_ticket)
         if not user_pos:
             if not config.PAPER_TRADING:
-                _handle_trade_closed(ustate["last_known_profit"], live_price, "SL/TP", user_id=uid)
+                pnl_closed, exit_px_closed, reason_closed = _get_mt5_closed_deal_info(
+                    user_ticket, ustate["last_known_profit"], live_price
+                )
+                _handle_trade_closed(pnl_closed, exit_px_closed, reason_closed, user_id=uid)
             ustate["state"] = STATE_COOLDOWN
             ustate["ticket"] = None
             ustate["peak_profit"] = 0.0
@@ -1195,12 +1284,18 @@ def _tick() -> None:
     try:
         with _raw_conn() as conn:
             # Map display_name and id columns correctly to SaaS mapping keys
-            rows = conn.execute("SELECT id AS user_id, display_name AS name, risk_multiplier FROM users WHERE is_active = 1").fetchall()
+            rows = conn.execute("SELECT id AS user_id, display_name AS name, risk_multiplier, mt5_login FROM users WHERE is_active = 1").fetchall()
             active_users = [dict(r) for r in rows]
     except Exception as exc:
         logger.error(f"Failed to query active users: {exc}", exc_info=True)
         # Fallback to active user
         active_users = [{"user_id": 4, "name": "Abusahil", "risk_multiplier": 2.0}]
+
+    if not config.PAPER_TRADING and len(active_users) > 1:
+        acc_info = mt5.account_info() if getattr(mt5, "account_info", None) else None
+        active_login = getattr(acc_info, "login", None) if acc_info else None
+        matched = [u for u in active_users if active_login and u.get("mt5_login") == active_login]
+        active_users = matched[:1] if matched else active_users[:1]
 
     for user in active_users:
         user_id = user["user_id"]
@@ -1731,7 +1826,10 @@ def _tick() -> None:
         elif ustate["state"] == STATE_IN_TRADE:
             if not user_position:
                 if not config.PAPER_TRADING:
-                    _handle_trade_closed(ustate["last_known_profit"], price, "SL/TP", user_id=user_id)
+                    pnl_closed, exit_px_closed, reason_closed = _get_mt5_closed_deal_info(
+                        user_ticket, ustate["last_known_profit"], price
+                    )
+                    _handle_trade_closed(pnl_closed, exit_px_closed, reason_closed, user_id=user_id)
                 ustate["state"] = STATE_COOLDOWN
                 ustate["ticket"] = None
                 ustate["peak_profit"] = 0.0

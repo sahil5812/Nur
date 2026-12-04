@@ -663,11 +663,24 @@ def calculate_estimated_lot(user_id: int, risk_multiplier: float) -> float:
                 atr = sum(atr_vals) / len(atr_vals)
     
     risk_amount = balance * (risk_percent / 100.0) * risk_multiplier
-    sl_distance = atr * sl_atr_mult
-    if sl_distance <= 0:
-        sl_distance = 2.0
-    base_lot = risk_amount / (sl_distance * 100.0)
-    estimated_lot = round(max(base_lot * 1.5, 0.01), 2)
+    sl_distance = max(atr * sl_atr_mult, 3.20)
+    point_val = 100.0
+    try:
+        import bot_engine
+        point_val = bot_engine._get_point_value_per_lot(config.SYMBOL)
+    except Exception:
+        pass
+    base_lot = risk_amount / (sl_distance * point_val)
+    estimated_lot = round(max(base_lot * 1.1, 0.01), 2)
+    try:
+        import bot_engine
+        t = mt5.symbol_info_tick(config.SYMBOL)
+        if t and not config.PAPER_TRADING:
+            capped = bot_engine._cap_lot_for_margin(0, config.SYMBOL, estimated_lot, float(t.ask or t.bid or 0.0))
+            if capped > 0:
+                estimated_lot = capped
+    except Exception:
+        pass
     return estimated_lot
 
 

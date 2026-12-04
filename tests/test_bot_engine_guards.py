@@ -230,4 +230,35 @@ def test_ema50_continuation_pullback_spots_clean_trend_retracements():
     assert cap == be.MAX_PULLBACK_HOLD_ATR
 
 
+def test_inr_currency_lot_sizing_and_margin_cap(monkeypatch):
+    mock_mt5 = SimpleNamespace(
+        ORDER_TYPE_BUY=0,
+        account_info=lambda: SimpleNamespace(balance=5000.0, margin_free=5000.0),
+        symbol_info_tick=lambda _s: SimpleNamespace(ask=3640.0, bid=3639.8),
+        order_calc_profit=lambda _t, _s, vol, p1, p2: 10268.0 * vol * (p2 - p1),
+        order_calc_margin=lambda _t, _s, vol, _p: 38312.0 * vol,  # ~383.12 INR per 0.01 lot at 1:1000
+    )
+    monkeypatch.setattr(be, "mt5", mock_mt5)
+    monkeypatch.setattr(be, "config", SimpleNamespace(PAPER_TRADING=False))
+    monkeypatch.setattr(be, "SYMBOL", "XAUUSDm")
+    monkeypatch.setattr(be, "RISK_PERCENT", 1.0)
+    monkeypatch.setattr(be, "SL_ATR_MULT", 2.2)
+    monkeypatch.setattr(be, "MIN_SL_POINTS", 3.20)
+    monkeypatch.setattr(be, "load_stats", lambda user_id=1: {"loss_streak": 0})
+
+    # On 5000 INR, 1.0 lot * $1 = 10,268 INR -> calculate_lot must pick safe 0.01 lot, NOT 0.20 lots
+    assert be._get_point_value_per_lot("XAUUSDm") == 10268.0
+    lot = be.calculate_lot(atr=2.0, score=95, user_id=5, risk_multiplier=2.8, conviction=1.2, rf_prob=0.60)
+    assert lot == 0.01
+
+    # With 1:1000 leverage (383 INR / 0.01 lot), 0.05 lots (1915 INR <= 65% of 5000) fits; 0.15 lots gets capped down
+    assert be._cap_lot_for_margin(0, "XAUUSDm", 0.01, 3640.0) == 0.01
+    capped = be._cap_lot_for_margin(0, "XAUUSDm", 0.15, 3640.0)
+    assert 0.05 <= capped <= 0.09
+
+    # When paper mode is True, point_val remains standard 100.0
+    monkeypatch.setattr(be, "config", SimpleNamespace(PAPER_TRADING=True))
+    assert be._get_point_value_per_lot("XAUUSDm") == 100.0
+
+
 
