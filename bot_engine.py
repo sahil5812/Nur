@@ -1051,12 +1051,13 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
             close_single_position(user_position, price, "RSI Extreme Profit Lock", user_id)
             return
 
-    # ── 2. Scale-Out Partial TP: Bank 50% Profit @ 1.0x ATR ──
+    # ── 2. Scale-Out Partial TP: Bank 50% Profit @ 1.0x ATR (only when volume can be split >= 0.01 + 0.01) ──
     if not ustate.get("partial_tp_done", False):
         scale_out_threshold = safe_atr * SCALE_OUT_ATR_MULT * user_position.volume * point_val
         if user_position.profit >= scale_out_threshold:
-            half_lot = round(user_position.volume / 2.0, 2)
-            if half_lot >= 0.01:
+            half_lot = math.floor((user_position.volume / 2.0) * 100.0 + 1e-9) / 100.0
+            rem_lot = round(user_position.volume - half_lot, 2)
+            if half_lot >= 0.01 and rem_lot >= 0.01:
                 partial_pnl = 0.0
                 partial_ok = False
                 if config.PAPER_TRADING:
@@ -1095,7 +1096,7 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
                     ustate["breakeven_done"] = True
                     # Scale peak_profit down to remaining open volume so Peak Profit Lock
                     # compares remaining lots fairly instead of against pre-scale-out peak
-                    rem_ratio = user_position.volume / max(user_position.volume + half_lot, 0.01)
+                    rem_ratio = rem_lot / max(rem_lot + half_lot, 0.01)
                     ustate["peak_profit"] = round(max(0.0, float(ustate.get("peak_profit", 0.0)) * rem_ratio), 2)
                     if config.PAPER_TRADING:
                         user_position.partial_tp_done = True
@@ -1104,7 +1105,7 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
                         _paper._save_state()
                     logger.info(
                         f"User {user['name']} 🎯 Scale-Out 50% ({half_lot} lots) booked @ {price:.2f} | "
-                        f"Banked profit=+{partial_pnl:.2f} | Remaining {user_position.volume:.2f} lots locked at Breakeven {be_sl:.2f}"
+                        f"Banked profit=+{partial_pnl:.2f} | Remaining {rem_lot:.2f} lots locked at Breakeven {be_sl:.2f}"
                     )
 
     # ── 3. Breakeven Stop Loss: move SL past entry with cushion once gain > BREAKEVEN_ATR_MULT × ATR ──

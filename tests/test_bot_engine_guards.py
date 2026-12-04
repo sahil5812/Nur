@@ -261,4 +261,53 @@ def test_inr_currency_lot_sizing_and_margin_cap(monkeypatch):
     assert be._get_point_value_per_lot("XAUUSDm") == 100.0
 
 
+def test_partial_tp_requires_splittable_volume(monkeypatch):
+    sent_orders = []
+    sl_updates = []
+
+    mock_mt5 = SimpleNamespace(
+        ORDER_TYPE_BUY=0,
+        ORDER_TYPE_SELL=1,
+        TRADE_ACTION_DEAL=1,
+        ORDER_TIME_GTC=0,
+        ORDER_FILLING_IOC=1,
+        TRADE_RETCODE_DONE=10009,
+        symbol_info_tick=lambda _s: SimpleNamespace(bid=3732.92, ask=3733.12),
+        order_calc_profit=lambda _t, _s, vol, p1, p2: 10271.0 * vol * (p2 - p1),
+        order_send=lambda req: sent_orders.append(req) or SimpleNamespace(retcode=10009),
+    )
+    monkeypatch.setattr(be, "mt5", mock_mt5)
+    monkeypatch.setattr(be, "config", SimpleNamespace(PAPER_TRADING=False))
+    monkeypatch.setattr(be, "SYMBOL", "XAUUSDm")
+    monkeypatch.setattr(be, "DEVIATION", 20)
+    monkeypatch.setattr(be, "SCALE_OUT_ATR_MULT", 1.0)
+    monkeypatch.setattr(be, "BREAKEVEN_ATR_MULT", 0.5)
+    monkeypatch.setattr(be, "PEAK_LOCK_ARM_ATR", 5.0)
+    monkeypatch.setattr(be, "modify_sl", lambda _pos, new_sl: sl_updates.append(new_sl) or True)
+    monkeypatch.setattr(be, "trail_stop_loss", lambda *a, **k: None)
+    monkeypatch.setattr(be, "_handle_trade_closed", lambda *a, **k: None)
+    monkeypatch.setattr(be, "logger", SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None))
+
+    user = {"user_id": 5, "name": "Abusahil"}
+
+    # 1. 0.01 min-lot must NOT execute partial close (would close 100% and double-log), moves SL to breakeven instead
+    ustate_001 = {"entry_price": 3726.51, "peak_profit": 0.0, "partial_tp_done": False, "breakeven_done": False}
+    pos_001 = SimpleNamespace(ticket=111, type=0, volume=0.01, profit=658.4, price_open=3726.51, sl=3716.32, magic=123456)
+    be._manage_open_position(user, ustate_001, pos_001, price=3732.92, atr=4.0, rsi=58.0)
+    assert sent_orders == []
+    assert ustate_001["partial_tp_done"] is False
+    assert ustate_001["breakeven_done"] is True
+    assert len(sl_updates) == 1
+
+    # 2. 0.02 lot MUST split 50% (closes 0.01, leaves 0.01 running at breakeven)
+    ustate_002 = {"entry_price": 3726.51, "peak_profit": 0.0, "partial_tp_done": False, "breakeven_done": False}
+    pos_002 = SimpleNamespace(ticket=222, type=0, volume=0.02, profit=1316.8, price_open=3726.51, sl=3716.32, magic=123456)
+    be._manage_open_position(user, ustate_002, pos_002, price=3732.92, atr=4.0, rsi=58.0)
+    assert len(sent_orders) == 1
+    assert sent_orders[0]["volume"] == 0.01
+    assert ustate_002["partial_tp_done"] is True
+    assert ustate_002["breakeven_done"] is True
+
+
+
 
