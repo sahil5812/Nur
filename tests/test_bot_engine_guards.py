@@ -309,5 +309,44 @@ def test_partial_tp_requires_splittable_volume(monkeypatch):
     assert ustate_002["breakeven_done"] is True
 
 
+def test_opposite_rl_veto_guard():
+    # 10:27 trap case: BUY candidate while PPO is 94.2% confident in SELL -> MUST veto
+    vetoed, opp_dir, opp_conf = be._is_opposite_rl_veto(
+        "BUY",
+        "SELL",
+        {"HOLD": 0.058, "BUY": 0.00013, "SELL": 0.9419},
+        rl_degenerate=False,
+    )
+    assert vetoed is True
+    assert opp_dir == "SELL"
+    assert opp_conf == 0.9419
+
+    # Winning case (20:21): PPO is HOLD (79.6%), BUY is 20.4% -> MUST NOT veto
+    vetoed_hold, _, _ = be._is_opposite_rl_veto(
+        "BUY",
+        "HOLD",
+        {"HOLD": 0.796, "BUY": 0.204, "SELL": 0.00003},
+        rl_degenerate=False,
+    )
+    assert vetoed_hold is False
+
+    # Weak opposite conviction (< 85%) or degenerate policy -> MUST NOT veto
+    vetoed_weak, _, _ = be._is_opposite_rl_veto(
+        "SELL",
+        "BUY",
+        {"HOLD": 0.25, "BUY": 0.72, "SELL": 0.03},
+        rl_degenerate=False,
+    )
+    assert vetoed_weak is False
+    vetoed_deg, _, _ = be._is_opposite_rl_veto(
+        "BUY",
+        "SELL",
+        {"HOLD": 0.01, "BUY": 0.01, "SELL": 0.98},
+        rl_degenerate=True,
+    )
+    assert vetoed_deg is False
+
+
+
 
 

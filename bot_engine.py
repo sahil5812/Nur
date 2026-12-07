@@ -106,6 +106,21 @@ MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR aw
 MAX_CONTINUATION_EMA200_ATR = 10.0  # Allow trend pullbacks to M1 EMA50 while within 10× ATR of slow EMA200
 MAX_ENTRY_EMA_ATR     = 2.6   # Block chasing overextended candles >2.6× ATR from active pullback EMA
 MIN_RL_EDGE_CONF      = 0.55  # Ignore near-uniform PPO coin-flips (~0.37) when boosting conviction/RF
+OPPOSITE_RL_VETO_CONF = 0.85  # Block entries when PPO strongly predicts the opposite direction
+
+
+def _is_opposite_rl_veto(
+    cand_dir: str,
+    rl_action: str,
+    rl_conf: dict[str, float] | None,
+    rl_degenerate: bool = False,
+) -> tuple[bool, str, float]:
+    """Return (vetoed, opposite_direction, opposite_confidence) when PPO strongly opposes cand_dir."""
+    if rl_degenerate or cand_dir not in ("BUY", "SELL"):
+        return False, "", 0.0
+    opp_dir = "SELL" if cand_dir == "BUY" else "BUY"
+    opp_conf = float((rl_conf or {}).get(opp_dir, 0.0) or 0.0)
+    return (rl_action == opp_dir and opp_conf >= OPPOSITE_RL_VETO_CONF), opp_dir, opp_conf
 
 _last_rt_manage_ts = 0.0
 
@@ -1789,7 +1804,8 @@ def _tick() -> None:
 
                 score, reasons = calculate_score(
                     True, ustate["pullback_seen"], atr, price, anchor_ema, True,
-                    rsi=rsi, macd_line=macd_l, macd_signal=macd_s, direction=cand_dir
+                    rsi=rsi, macd_line=macd_l, macd_signal=macd_s, direction=cand_dir,
+                    user_id=user_id, stats=stats,
                 )
                 min_req_score = max(int(getattr(config, "MIN_SCORE_TO_TRADE", 75)), regime_score_threshold)
                 counter_h4 = (
@@ -1801,6 +1817,13 @@ def _tick() -> None:
                 effective_risk_mult = risk_multiplier * (0.60 if (counter_h4 or cautious_lag) else 1.0)
                 logger.info(f"User {user['name']} {cand_dir} ({anchor_name}) score={score}/{min_req_score} | h4={h4_trend} m5={m5_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
                 if score >= min_req_score:
+                    vetoed, opp_dir, opp_conf = _is_opposite_rl_veto(cand_dir, rl_action, rl_conf, rl_degenerate)
+                    if vetoed:
+                        logger.warning(
+                            f"User {user['name']} {cand_dir} vetoed by strong opposite RL "
+                            f"({opp_dir}={opp_conf * 100:.1f}% >= {OPPOSITE_RL_VETO_CONF * 100:.0f}%)"
+                        )
+                        continue
                     rl_edge = float(rl_conf.get(cand_dir, 0.0))
                     rl_strong = (not rl_degenerate) and (rl_action == cand_dir) and (rl_edge >= MIN_RL_EDGE_CONF)
                     rf_prob = 0.50

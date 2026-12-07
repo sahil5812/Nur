@@ -22,6 +22,8 @@ def calculate_score(
     macd_line: float   = 0.0,
     macd_signal: float = 0.0,
     direction: str     = "BUY",
+    user_id: int       = 1,
+    stats: dict | None = None,
 ) -> tuple[int, list[str]]:
 
     score   = 0
@@ -60,7 +62,7 @@ def calculate_score(
         score += 10
         reasons.append("+10 Cooldown ready")
 
-    stats = load_stats()
+    stats = stats if stats is not None else load_stats(user_id=user_id)
 
     if stats["loss_streak"] >= 3:
         score -= 30
