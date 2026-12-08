@@ -93,8 +93,8 @@ REQUIRE_H4_ALIGNMENT = None
 
 # Loss protection, Scale-Out, TP, Peak Lock, Pullback & RSI/RL guards
 LOSS_LOCK_EXPIRE_HOURS = 24
-RSI_OVERSOLD_BLOCK   = 26.0   # Block SELL entries when RSI is below this (market already exhausted)
-RSI_OVERBOUGHT_BLOCK = 74.0   # Block BUY entries when RSI is above this (market already exhausted)
+RSI_OVERSOLD_BLOCK   = 32.5   # Block SELL entries when RSI is below this (market already exhausted)
+RSI_OVERBOUGHT_BLOCK = 67.5   # Block BUY entries when RSI is above this (do not buy overbought tops like RSI 70.9)
 BREAKEVEN_ATR_MULT   = 1.20   # Wait past Partial TP (1.0x ATR) before BE so M1 noise doesn't choke winners
 BE_CUSHION_MIN       = 0.25   # Lock at least $0.25 past entry when BE arms to prevent spread/slippage loss
 SCALE_OUT_ATR_MULT   = 1.0    # Bank 50% partial profit once gain reaches this × ATR
@@ -104,7 +104,7 @@ PEAK_LOCK_KEEP_RATIO = 0.72   # Book 100% profit if floating profit retraces >28
 MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
 MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from anchor EMA
 MAX_CONTINUATION_EMA200_ATR = 10.0  # Allow trend pullbacks to M1 EMA50 while within 10× ATR of slow EMA200
-MAX_ENTRY_EMA_ATR     = 2.6   # Block chasing overextended candles >2.6× ATR from active pullback EMA
+MAX_ENTRY_EMA_ATR     = 2.1   # Block chasing overextended candles >2.1× ATR from active pullback EMA
 MIN_RL_EDGE_CONF      = 0.55  # Ignore near-uniform PPO coin-flips (~0.37) when boosting conviction/RF
 OPPOSITE_RL_VETO_CONF = 0.85  # Block entries when PPO strongly predicts the opposite direction
 
@@ -294,6 +294,24 @@ def _compute_sl_distance(atr: float) -> float:
     """Return initial SL distance in price points, respecting MIN_SL_POINTS floor."""
     sl_mult = SL_ATR_MULT if SL_ATR_MULT is not None else 2.2
     return max(float(atr) * float(sl_mult), float(MIN_SL_POINTS))
+
+
+def _cap_sl_for_risk_budget(sl_dist: float, lot: float, symbol: str, ref_price: float | None = None) -> float:
+    """Cap live initial SL so a single min-lot trade cannot lose more than 85% of DAILY_LOSS_LIMIT."""
+    if getattr(config, "PAPER_TRADING", True) or lot <= 0:
+        return sl_dist
+    raw_limit = DAILY_LOSS_LIMIT if DAILY_LOSS_LIMIT is not None else getattr(config, "DAILY_LOSS_LIMIT", None)
+    if raw_limit is None or abs(float(raw_limit)) <= 0:
+        return sl_dist
+    point_val = _get_point_value_per_lot(symbol, ref_price=ref_price)
+    if point_val <= 0:
+        return sl_dist
+    budget = abs(float(raw_limit)) * 0.85
+    if sl_dist * lot * point_val <= budget:
+        return sl_dist
+    floor = float(MIN_SL_POINTS or 3.20)
+    capped = max(floor, round(budget / (lot * point_val), 2))
+    return min(sl_dist, capped)
 
 
 def _compute_breakeven_sl(order_type: int, entry_price: float, safe_atr: float, current_price: float) -> float:
@@ -633,8 +651,6 @@ def send_order(
 
     sl_dist = _compute_sl_distance(atr)
     price = tick.ask if order_type == mt5.ORDER_TYPE_BUY else tick.bid
-    sl    = price - sl_dist if order_type == mt5.ORDER_TYPE_BUY else price + sl_dist
-    tp    = price + atr * TP_ATR_MULT if order_type == mt5.ORDER_TYPE_BUY else price - atr * TP_ATR_MULT
     lot   = calculate_lot(
         atr, score, user_id=user_id, risk_multiplier=risk_multiplier, conviction=conviction, rf_prob=rf_prob
     )
@@ -642,6 +658,9 @@ def send_order(
     if lot <= 0:
         logger.warning(f"send_order aborted for user {user_id}: insufficient free margin for minimum 0.01 lot")
         return False
+    sl_dist = _cap_sl_for_risk_budget(sl_dist, lot, SYMBOL, ref_price=price)
+    sl    = price - sl_dist if order_type == mt5.ORDER_TYPE_BUY else price + sl_dist
+    tp    = price + atr * TP_ATR_MULT if order_type == mt5.ORDER_TYPE_BUY else price - atr * TP_ATR_MULT
     side  = "BUY" if order_type == mt5.ORDER_TYPE_BUY else "SELL"
 
     ustate["entry_price"]     = price
@@ -1806,6 +1825,7 @@ def _tick() -> None:
                     True, ustate["pullback_seen"], atr, price, anchor_ema, True,
                     rsi=rsi, macd_line=macd_l, macd_signal=macd_s, direction=cand_dir,
                     user_id=user_id, stats=stats,
+                    daily_loss_limit=DAILY_LOSS_LIMIT, daily_profit_target=DAILY_PROFIT_TARGET,
                 )
                 min_req_score = max(int(getattr(config, "MIN_SCORE_TO_TRADE", 75)), regime_score_threshold)
                 counter_h4 = (

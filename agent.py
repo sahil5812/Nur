@@ -24,6 +24,8 @@ def calculate_score(
     direction: str     = "BUY",
     user_id: int       = 1,
     stats: dict | None = None,
+    daily_loss_limit: float | None = None,
+    daily_profit_target: float | None = None,
 ) -> tuple[int, list[str]]:
 
     score   = 0
@@ -78,14 +80,17 @@ def calculate_score(
         score += 10
         reasons.append("+10 Win streak")
 
-    if stats["today_pnl"] <= -50:
+    loss_lim = abs(float(daily_loss_limit if daily_loss_limit is not None else 50.0))
+    prof_tgt = max(float(daily_profit_target if daily_profit_target is not None else 100.0), 1.0)
+
+    if stats["today_pnl"] <= -loss_lim:
         score -= 40
         reasons.append("-40 Daily loss limit")
-    elif stats["today_pnl"] <= -25:
+    elif stats["today_pnl"] <= -(loss_lim * 0.5):
         score -= 20
         reasons.append("-20 Daily PnL weak")
 
-    if stats["today_pnl"] >= 50:
+    if stats["today_pnl"] >= (prof_tgt * 0.5):
         score += 10
         reasons.append("+10 Strong daily PnL")
 

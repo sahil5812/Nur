@@ -347,6 +347,43 @@ def test_opposite_rl_veto_guard():
     assert vetoed_deg is False
 
 
+def test_inr_pnl_threshold_and_sl_risk_budget_cap(monkeypatch):
+    from agent import calculate_score
+
+    # 1. Overbought 11:26 top (RSI=70.9 > 67.5) and overextended gap (5.68 > 1.8 * 2.68) blocked
+    assert 70.9 > be.RSI_OVERBOUGHT_BLOCK
+    ok_ext, reason_ext = be._passes_entry_action_filters(
+        "BUY", price=3784.91, ema=3779.23, atr=2.68,
+        candle_open=3782.06, prev_close=3782.06, rsi_slope_5=3.0,
+    )
+    assert ok_ext is False
+    assert "overextended" in reason_ext
+
+    # 2. On INR account (daily_profit_target=500), 211 INR must NOT award +10 Strong daily PnL
+    base_stats = {"loss_streak": 0, "win_streak": 0, "today_pnl": 211.16}
+    score_211, reasons_211 = calculate_score(
+        True, True, 2.68, 3781.0, 3779.0, True,
+        rsi=70.9, macd_line=2.3, macd_signal=1.9, direction="BUY",
+        stats=base_stats, daily_loss_limit=-450.0, daily_profit_target=500.0,
+    )
+    assert "+10 Strong daily PnL" not in reasons_211
+    assert score_211 == 75
+
+    # 3. Live SL distance capped to <= 85% of DAILY_LOSS_LIMIT on 0.01 lot INR account
+    mock_mt5 = SimpleNamespace(
+        ORDER_TYPE_BUY=0,
+        symbol_info_tick=lambda _s: SimpleNamespace(ask=3785.45, bid=3785.25),
+        order_calc_profit=lambda _t, _s, vol, p1, p2: 10900.0 * vol * (p2 - p1),
+    )
+    monkeypatch.setattr(be, "mt5", mock_mt5)
+    monkeypatch.setattr(be, "config", SimpleNamespace(PAPER_TRADING=False))
+    monkeypatch.setattr(be, "DAILY_LOSS_LIMIT", -450.0)
+    monkeypatch.setattr(be, "MIN_SL_POINTS", 3.20)
+    capped_sl = be._cap_sl_for_risk_budget(5.91, lot=0.01, symbol="XAUUSDm", ref_price=3785.45)
+    assert capped_sl == 3.51
+
+
+
 
 
 
