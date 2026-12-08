@@ -23,6 +23,7 @@ logger = get_logger(__name__)
 
 _LOCK = threading.Lock()
 _DB_PATH: Path | None = None
+_INITIALIZED_DB: Path | None = None
 
 
 def init_db(db_path: Path) -> None:
@@ -30,7 +31,10 @@ def init_db(db_path: Path) -> None:
     Initialize the database. Call once at startup (from main.py).
     Creates all tables if they don't exist. Safe to call on every startup.
     """
-    global _DB_PATH
+    global _DB_PATH, _INITIALIZED_DB
+    resolved = Path(db_path).resolve()
+    if _INITIALIZED_DB == resolved and resolved.exists():
+        return
     _DB_PATH = db_path
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -42,6 +46,7 @@ def init_db(db_path: Path) -> None:
         conn.execute("PRAGMA foreign_keys=ON")
         _create_schema(conn)
 
+    _INITIALIZED_DB = resolved
     logger.info(f"Database ready → {db_path}")
 
 

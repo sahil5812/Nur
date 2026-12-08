@@ -238,8 +238,8 @@ SPLASH_HTML = """
   </div>
 
   <script>
-    // Auto-redirect once FastAPI is ready
-    const CHECK_INTERVAL = 300; // ms
+    // Auto-redirect once FastAPI is ready (fast 100ms polling)
+    const CHECK_INTERVAL = 100; // ms
     const MAX_WAIT = 30000; // 30s timeout
     let elapsed = 0;
 
@@ -257,8 +257,8 @@ SPLASH_HTML = """
       }
     }
 
-    // Start checking after a brief moment
-    setTimeout(checkBackend, 500);
+    // Start checking immediately so redirect happens as soon as FastAPI binds
+    setTimeout(checkBackend, 50);
   </script>
 </body>
 </html>
@@ -298,13 +298,13 @@ def get_desktop_path():
     return Path.home() / "Desktop"
 
 def create_desktop_shortcut():
-    """Create a shortcut on the user's desktop using native PowerShell (zero-dependency)."""
+    """Create Desktop shortcut on first run only (skips slow PowerShell if already present)."""
     try:
-        import subprocess
         desktop = get_desktop_path()
         shortcut_path = desktop / "Nur Bot.lnk"
-        
-        # Always re-create the shortcut to ensure its arguments/working dir are correct
+        if shortcut_path.exists():
+            return
+        import subprocess
         target_exe = sys.executable
         script_path = Path(__file__).resolve()
         work_dir = script_path.parent
@@ -317,7 +317,7 @@ def create_desktop_shortcut():
             f'$s.WorkingDirectory = \'{work_dir}\'; '
             f'$s.Save()'
         )
-        subprocess.run(["powershell", "-Command", cmd], capture_output=True)
+        subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True)
         _get_logger().info(f"Desktop shortcut created successfully at: {shortcut_path}")
     except Exception as exc:
         _get_logger().warning(f"Could not create desktop shortcut: {exc}")
@@ -345,11 +345,8 @@ def start_fastapi():
     import socket
     import time
     logger = _get_logger()
-    
-    # 1. Clear any stale listener
-    _free_port_8000()
 
-    # 2. Try starting uvicorn up to 5 times (waiting for TIME_WAIT to clear)
+    # Fast bind check: only invoke netstat/taskkill if port 8000 is actually occupied
     for attempt in range(1, 6):
         try:
             # Check if port is bindable
@@ -360,9 +357,9 @@ def start_fastapi():
                 s.close()
             except OSError as e:
                 s.close()
-                logger.warning(f"Port 8000 not immediately bindable (attempt {attempt}/5): {e}. Waiting 1.5s...")
+                logger.warning(f"Port 8000 busy (attempt {attempt}/5): {e}. Clearing stale listener...")
                 _free_port_8000()
-                time.sleep(1.5)
+                time.sleep(0.5)
                 continue
 
             import uvicorn
@@ -561,7 +558,16 @@ def _boot_services():
 
 
 def _clean_webview_cache():
-    """Purge stale HTTP disk cache and service workers while preserving Local Storage."""
+    """Purge WebView cache only when frontend build (dist/index.html) changes, preserving fast boot."""
+    dist_index = Path(__file__).resolve().parent / "dashboard" / "dist" / "index.html"
+    stamp_file = APPDATA_DIR / "ui_build_stamp.txt"
+    current_stamp = str(int(dist_index.stat().st_mtime)) if dist_index.exists() else "0"
+    try:
+        if stamp_file.exists() and stamp_file.read_text(encoding="utf-8").strip() == current_stamp:
+            return
+    except Exception:
+        pass
+
     cache_dirs = [
         APPDATA_DIR / "webview_cache" / "EBWebView" / "Default" / "Cache",
         APPDATA_DIR / "webview_cache" / "EBWebView" / "Default" / "Code Cache",
@@ -574,6 +580,10 @@ def _clean_webview_cache():
                 shutil.rmtree(c_dir, ignore_errors=True)
         except Exception:
             pass
+    try:
+        stamp_file.write_text(current_stamp, encoding="utf-8")
+    except Exception:
+        pass
 
 def main():
     global window
@@ -606,12 +616,11 @@ def main():
     boot_thread = threading.Thread(target=_boot_services, name="service_bootstrap", daemon=True)
     boot_thread.start()
     
-    # Start webview main loop (this will block the main thread)
-    # The splash HTML auto-polls /api/health and redirects once FastAPI is ready
+    # Start webview main loop (DevTools disabled by default; set NUR_DEBUG=1 if needed)
     webview.start(
         storage_path=str(APPDATA_DIR / "webview_cache"),
         private_mode=False,
-        debug=True
+        debug=(os.environ.get("NUR_DEBUG") == "1")
     )
 
 if __name__ == "__main__":

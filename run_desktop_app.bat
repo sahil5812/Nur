@@ -14,8 +14,11 @@ if exist .venv\Scripts\activate (
     echo [Info] Using system/Anaconda Python environment.
 )
 
-echo Checking and installing requirements...
-pip install pystray Pillow uvicorn fastapi pydantic stable-baselines3 gymnasium MetaTrader5 websockets pandas numpy --quiet
+python -c "import webview,fastapi,uvicorn,MetaTrader5,stable_baselines3,pystray,PIL" 2>nul
+if errorlevel 1 (
+    echo Installing missing dependencies...
+    pip install pystray Pillow uvicorn fastapi pydantic stable-baselines3 gymnasium MetaTrader5 websockets pandas numpy --quiet
+)
 
 echo.
 echo Starting Nur Trading Bot Desktop Services...
