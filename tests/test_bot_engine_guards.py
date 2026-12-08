@@ -383,6 +383,35 @@ def test_inr_pnl_threshold_and_sl_risk_budget_cap(monkeypatch):
     assert capped_sl == 3.51
 
 
+def test_cooldown_countdown_and_peak_lock_tuning(monkeypatch):
+    # 1. Cooldown remaining uses ceil so active cooldown never renders 0s while waiting to expire
+    ustate = {"state": be.STATE_COOLDOWN, "last_trade_time": 1000.0, "custom_cooldown": 30, "ticket": None}
+    assert be._compute_cooldown_remaining(ustate, now_ts=1029.2) == 1
+    assert be._resolve_live_engine_state(ustate, cd_left=1) == be.STATE_COOLDOWN
+
+    # Once elapsed >= 30s (cd_left == 0), state clears immediately from COOLDOWN to WAITING (no Cooldown 0s stuck bug)
+    assert be._compute_cooldown_remaining(ustate, now_ts=1030.0) == 0
+    assert be._resolve_live_engine_state(ustate, cd_left=0) == be.STATE_WAITING
+    assert ustate["state"] == be.STATE_WAITING
+
+    # 2. Peak Profit Lock arms at 1.50x ATR (~+400 INR on 0.01 lot) and locks >=75% of peak (avoids +451 -> +196 bleed)
+    closed_calls = []
+    monkeypatch.setattr(be, "mt5", SimpleNamespace(ORDER_TYPE_BUY=0, ORDER_TYPE_SELL=1))
+    monkeypatch.setattr(be, "config", SimpleNamespace(PAPER_TRADING=False))
+    monkeypatch.setattr(be, "SYMBOL", "XAUUSDm")
+    monkeypatch.setattr(be, "_get_point_value_per_lot", lambda _s, ref_price=None: 10600.0)
+    monkeypatch.setattr(be, "close_single_position", lambda pos, px, reason, uid: closed_calls.append((pos.ticket, reason, pos.profit)) or True)
+    monkeypatch.setattr(be, "logger", SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None))
+
+    ustate_trade = {"entry_price": 3785.69, "peak_profit": 451.87, "partial_tp_done": False, "breakeven_done": True}
+    pos = SimpleNamespace(ticket=801832727, type=0, volume=0.01, profit=330.0, price_open=3785.69, sl=3786.14, magic=123456)
+    be._manage_open_position({"user_id": 5, "name": "Abusahil"}, ustate_trade, pos, price=3788.80, atr=2.50, rsi=68.0)
+    assert len(closed_calls) == 1
+    assert closed_calls[0][1] == "Peak Profit Lock"
+    assert closed_calls[0][2] == 330.0
+
+
+
 
 
 

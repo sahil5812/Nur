@@ -99,8 +99,8 @@ BREAKEVEN_ATR_MULT   = 1.20   # Wait past Partial TP (1.0x ATR) before BE so M1 
 BE_CUSHION_MIN       = 0.25   # Lock at least $0.25 past entry when BE arms to prevent spread/slippage loss
 SCALE_OUT_ATR_MULT   = 1.0    # Bank 50% partial profit once gain reaches this × ATR
 TP_ATR_MULT          = 8.0    # Safety hard Take-Profit target (8× ATR windfall cap)
-PEAK_LOCK_ARM_ATR    = 2.5    # Arm peak-profit protection once gain reaches 2.5× ATR
-PEAK_LOCK_KEEP_RATIO = 0.72   # Book 100% profit if floating profit retraces >28% from peak
+PEAK_LOCK_ARM_ATR    = 1.50   # Arm peak-profit protection once gain reaches 1.50× ATR (~₹400 on 0.01 INR)
+PEAK_LOCK_KEEP_RATIO = 0.75   # Book 100% profit if floating profit retraces >25% from peak
 MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
 MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from anchor EMA
 MAX_CONTINUATION_EMA200_ATR = 10.0  # Allow trend pullbacks to M1 EMA50 while within 10× ATR of slow EMA200
@@ -496,6 +496,45 @@ def _passes_entry_action_filters(
     return True, "ok"
 
 
+def _compute_cooldown_remaining(ustate: dict, now_ts: float | None = None) -> int:
+    """Return ceil remaining cooldown seconds (>= 1 while active, 0 once expired)."""
+    ltt = ustate.get("last_trade_time")
+    if not ltt:
+        return 0
+    ts = time.time() if now_ts is None else now_ts
+    req_cd = float(ustate.get("custom_cooldown", COOLDOWN_SECONDS or 30) or 0)
+    rem = req_cd - (ts - float(ltt))
+    return int(math.ceil(rem)) if rem > 0 else 0
+
+
+def _resolve_live_engine_state(
+    ustate: dict,
+    limit_reached: bool = False,
+    is_loss_locked: bool = False,
+    is_profit_locked: bool = False,
+    cd_left: int = 0,
+) -> str:
+    """Synchronize ustate['state'] and return the live state string, clearing expired COOLDOWN immediately."""
+    if ustate.get("ticket") is not None:
+        ustate["state"] = STATE_IN_TRADE
+    elif limit_reached:
+        ustate["state"] = STATE_LIMIT_REACHED
+    elif is_loss_locked:
+        ustate["state"] = STATE_DAILY_LOCKED
+    elif is_profit_locked:
+        ustate["state"] = STATE_PROFIT_LOCKED
+    elif cd_left > 0:
+        ustate["state"] = STATE_COOLDOWN
+    elif ustate.get("state") in (
+        STATE_LIMIT_REACHED,
+        STATE_DAILY_LOCKED,
+        STATE_PROFIT_LOCKED,
+        STATE_COOLDOWN,
+    ):
+        ustate["state"] = STATE_WAITING
+    return ustate.get("state", STATE_WAITING)
+
+
 def can_trade_again(user_id: int = 1) -> bool:
     ustate = _get_user_state(user_id)
     ltt = ustate.get("last_trade_time")
@@ -748,7 +787,7 @@ def trail_stop_loss(position, atr: float, entry_price: float = 0.0) -> None:
         # Preserve full initial SL until trade is genuinely in profit >= BREAKEVEN_ATR_MULT x ATR
         if position.sl > 0 and ref_entry > 0 and gain < arm_dist:
             return
-        trail_mult = 0.45 if gain >= safe_atr * 3.5 else (0.75 if gain >= safe_atr * 2.0 else base_mult)
+        trail_mult = 0.35 if gain >= safe_atr * 2.8 else (0.55 if gain >= safe_atr * 1.8 else 0.85)
         new_sl = tick.bid - safe_atr * trail_mult
         if ref_entry > 0 and position.sl > 0:
             new_sl = max(new_sl, _compute_breakeven_sl(position.type, ref_entry, safe_atr, tick.bid))
@@ -759,7 +798,7 @@ def trail_stop_loss(position, atr: float, entry_price: float = 0.0) -> None:
         # Preserve full initial SL until trade is genuinely in profit >= BREAKEVEN_ATR_MULT x ATR
         if position.sl > 0 and ref_entry > 0 and gain < arm_dist:
             return
-        trail_mult = 0.45 if gain >= safe_atr * 3.5 else (0.75 if gain >= safe_atr * 2.0 else base_mult)
+        trail_mult = 0.35 if gain >= safe_atr * 2.8 else (0.55 if gain >= safe_atr * 1.8 else 0.85)
         new_sl = tick.ask + safe_atr * trail_mult
         if ref_entry > 0 and position.sl > 0:
             new_sl = min(new_sl, _compute_breakeven_sl(position.type, ref_entry, safe_atr, tick.ask))
@@ -1431,24 +1470,28 @@ def _tick() -> None:
         try:
             tick = mt5.symbol_info_tick(SYMBOL)
             price = tick.bid if tick else None
-            if price is not None and get_positions():
+            has_tracked_trade = any(_get_user_state(u["user_id"]).get("ticket") is not None for u in active_users)
+            if price is not None and (has_tracked_trade or get_positions()):
                 _realtime_manage_positions(active_users, price)
             primary_uid = active_users[0]["user_id"] if active_users else 4
             u_main = _get_user_state(primary_uid)
             stats_main = _get_effective_stats(primary_uid)
             current_max = getattr(config, "MAX_TRADES_PER_DAY", MAX_TRADES_PER_DAY or 12)
             limit_reached_flag = stats_main["today_trades"] >= current_max
-            ltt_main = u_main.get("last_trade_time")
-            req_cd_main = u_main.get("custom_cooldown", COOLDOWN_SECONDS or 30)
-            cd_left = max(0, int(req_cd_main - (time.time() - ltt_main))) if ltt_main else 0
-
-            active_state = u_main["state"]
-            if u_main.get("ticket") is not None:
-                active_state = STATE_IN_TRADE
-            elif limit_reached_flag:
-                active_state = STATE_LIMIT_REACHED
-            elif cd_left > 0:
-                active_state = STATE_COOLDOWN
+            cd_left = _compute_cooldown_remaining(u_main)
+            if config and not getattr(config, "PAPER_TRADING", True) and getattr(mt5, "history_deals_get", None):
+                loss_lock_flag = DAILY_LOSS_LIMIT is not None and stats_main["today_pnl"] <= float(DAILY_LOSS_LIMIT)
+                profit_lock_flag = DAILY_PROFIT_TARGET is not None and stats_main["today_pnl"] >= float(DAILY_PROFIT_TARGET)
+            else:
+                loss_lock_flag = (u_main.get("state") == STATE_DAILY_LOCKED)
+                profit_lock_flag = (u_main.get("state") == STATE_PROFIT_LOCKED)
+            active_state = _resolve_live_engine_state(
+                u_main,
+                limit_reached=limit_reached_flag,
+                is_loss_locked=loss_lock_flag,
+                is_profit_locked=profit_lock_flag,
+                cd_left=cd_left,
+            )
 
             now_dt = datetime.now()
             midnight = (now_dt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -1698,23 +1741,16 @@ def _tick() -> None:
             is_loss_locked = check_daily_lock(DAILY_LOSS_LIMIT, user_id=user_id)
             is_profit_locked = check_profit_lock(DAILY_PROFIT_TARGET, user_id=user_id)
 
-        ltt = ustate.get("last_trade_time")
-        req_cd = ustate.get("custom_cooldown", COOLDOWN_SECONDS or 30)
-        cooldown_left = max(0, int(req_cd - (time.time() - ltt))) if ltt else 0
+        cooldown_left = _compute_cooldown_remaining(ustate)
 
         # Maintain coherent state
-        if ustate.get("ticket") is not None:
-            ustate["state"] = STATE_IN_TRADE
-        elif is_limit_reached:
-            ustate["state"] = STATE_LIMIT_REACHED
-        elif is_loss_locked:
-            ustate["state"] = STATE_DAILY_LOCKED
-        elif is_profit_locked:
-            ustate["state"] = STATE_PROFIT_LOCKED
-        elif cooldown_left > 0:
-            ustate["state"] = STATE_COOLDOWN
-        elif ustate["state"] in (STATE_LIMIT_REACHED, STATE_DAILY_LOCKED, STATE_PROFIT_LOCKED, STATE_COOLDOWN):
-            ustate["state"] = STATE_WAITING
+        _resolve_live_engine_state(
+            ustate,
+            limit_reached=is_limit_reached,
+            is_loss_locked=is_loss_locked,
+            is_profit_locked=is_profit_locked,
+            cd_left=cooldown_left,
+        )
 
         # Only pause new entries on daily limit / profit lock / cooldown; NEVER abandon an active open trade
         if ustate.get("ticket") is None and (is_limit_reached or is_loss_locked or is_profit_locked or cooldown_left > 0):
@@ -1893,9 +1929,7 @@ def _tick() -> None:
         u_main = _get_user_state(primary_uid)
         stats_main = _get_effective_stats(primary_uid)
         current_max = getattr(config, "MAX_TRADES_PER_DAY", MAX_TRADES_PER_DAY or 12)
-        ltt_main = u_main.get("last_trade_time")
-        req_cd_main = u_main.get("custom_cooldown", COOLDOWN_SECONDS or 30)
-        cd_left = max(0, int(req_cd_main - (time.time() - ltt_main))) if ltt_main else 0
+        cd_left = _compute_cooldown_remaining(u_main)
         limit_reached_flag = stats_main["today_trades"] >= current_max
 
         now_dt = datetime.now()
@@ -1906,13 +1940,13 @@ def _tick() -> None:
         reset_str = f"{rh}h {rm}m (12:00 AM IST)"
 
         regime_label = REGIME_LABELS.get(_current_regime, _current_regime) if REGIME_LABELS else str(_current_regime)
-        active_state = u_main["state"]
-        if u_main.get("ticket") is not None:
-            active_state = STATE_IN_TRADE
-        elif limit_reached_flag:
-            active_state = STATE_LIMIT_REACHED
-        elif cd_left > 0:
-            active_state = STATE_COOLDOWN
+        active_state = _resolve_live_engine_state(
+            u_main,
+            limit_reached=limit_reached_flag,
+            is_loss_locked=(u_main.get("state") == STATE_DAILY_LOCKED),
+            is_profit_locked=(u_main.get("state") == STATE_PROFIT_LOCKED),
+            cd_left=cd_left,
+        )
 
         write_status(
             SYMBOL,
