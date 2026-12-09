@@ -105,6 +105,7 @@ MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
 MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from anchor EMA
 MAX_CONTINUATION_EMA200_ATR = 10.0  # Allow trend pullbacks to M1 EMA50 while within 10× ATR of slow EMA200
 MAX_ENTRY_EMA_ATR     = 2.1   # Block chasing overextended candles >2.1× ATR from active pullback EMA
+MAX_SPIKE_CANDLE_ATR  = 0.90  # Block chasing single M1 spike candles >0.90× ATR right before shakeout pullback
 MIN_RL_EDGE_CONF      = 0.55  # Ignore near-uniform PPO coin-flips (~0.37) when boosting conviction/RF
 OPPOSITE_RL_VETO_CONF = 0.85  # Block entries when PPO strongly predicts the opposite direction
 
@@ -121,6 +122,18 @@ def _is_opposite_rl_veto(
     opp_dir = "SELL" if cand_dir == "BUY" else "BUY"
     opp_conf = float((rl_conf or {}).get(opp_dir, 0.0) or 0.0)
     return (rl_action == opp_dir and opp_conf >= OPPOSITE_RL_VETO_CONF), opp_dir, opp_conf
+
+
+def _compute_rf_threshold(
+    counter_h4: bool,
+    score: int,
+    mtf_sustained: bool,
+    rl_strong: bool,
+) -> float:
+    """Require strict >50% RF probability when trading against H4 macro trend, gentler when H4 aligns."""
+    if counter_h4:
+        return 0.508 if (score >= 85 and (mtf_sustained or rl_strong)) else 0.520
+    return 0.460 if (score >= 85 and rl_strong) else 0.480
 
 _last_rt_manage_ts = 0.0
 
@@ -481,6 +494,10 @@ def _passes_entry_action_filters(
         return False, f"overextended (gap={gap:.2f} > {safe_atr * MAX_ENTRY_EMA_ATR:.2f})"
     if last_loss_price > 0 and abs(price - last_loss_price) < (safe_atr * 0.5):
         return False, "anti-chop level"
+
+    candle_move = max(abs(price - candle_open), abs(price - prev_close))
+    if candle_move > safe_atr * MAX_SPIKE_CANDLE_ATR:
+        return False, f"exhaustion spike candle (move={candle_move:.2f} > {safe_atr * MAX_SPIKE_CANDLE_ATR:.2f})"
 
     if direction == "BUY":
         if not (price > candle_open and price > prev_close):
@@ -1888,10 +1905,7 @@ def _tick() -> None:
                     rl_strong = (not rl_degenerate) and (rl_action == cand_dir) and (rl_edge >= MIN_RL_EDGE_CONF)
                     rf_prob = 0.50
                     if _rf_filter is not None and getattr(_rf_filter, "is_fitted", False):
-                        if counter_h4:
-                            rf_threshold = 0.46 if (score >= 80 and mtf_sustained) else 0.50
-                        else:
-                            rf_threshold = 0.44 if (score >= 85 and rl_strong) else 0.46
+                        rf_threshold = _compute_rf_threshold(counter_h4, score, mtf_sustained, rl_strong)
                         rf_ok, rf_prob, rf_reason = _rf_filter.evaluate_trade(cand_dir, _rl_state, min_prob_override=rf_threshold)
                         if not rf_ok:
                             logger.warning(f"User {user['name']} {rf_reason}")

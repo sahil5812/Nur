@@ -424,6 +424,32 @@ def test_ema50_deep_retracement_does_not_reset_and_respot_same_tick():
     assert ustate["pullback_seen"] is False
 
 
+def test_counter_h4_rf_cutoff_and_spike_candle_guard():
+    # 1. 19:01-style spike candle (+$2.45 jump in 1 minute @ ATR=2.5) must be blocked before shakeout SL
+    ok_spike, reason_spike = be._passes_entry_action_filters(
+        "BUY", price=3778.61, ema=3776.64, atr=2.50,
+        candle_open=3776.20, prev_close=3776.16, rsi_slope_5=16.0,
+    )
+    assert ok_spike is False
+    assert "spike" in reason_spike
+
+    # Calm post-pullback bounce (+$0.80 move @ ATR=2.5) passes
+    ok_calm, _ = be._passes_entry_action_filters(
+        "BUY", price=3777.80, ema=3776.64, atr=2.50,
+        candle_open=3777.00, prev_close=3777.10, rsi_slope_5=3.0,
+    )
+    assert ok_calm is True
+
+    # 2. Counter-H4 setups reject <50.8% coin flips (like 49.9% on 19:01) while keeping >=50.8% and aligned H4 >=48%
+    th_c_sust = be._compute_rf_threshold(counter_h4=True, score=95, mtf_sustained=True, rl_strong=False)
+    th_c_weak = be._compute_rf_threshold(counter_h4=True, score=78, mtf_sustained=False, rl_strong=False)
+    th_with_h4 = be._compute_rf_threshold(counter_h4=False, score=78, mtf_sustained=True, rl_strong=False)
+    assert th_c_sust == 0.508
+    assert th_c_weak == 0.520
+    assert th_with_h4 == 0.480
+
+
+
 
 
 
