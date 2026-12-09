@@ -411,6 +411,20 @@ def test_cooldown_countdown_and_peak_lock_tuning(monkeypatch):
     assert closed_calls[0][2] == 330.0
 
 
+def test_ema50_deep_retracement_does_not_reset_and_respot_same_tick():
+    # Regression for 10:35-10:48 loop: when gap from EMA50 exceeds MAX_PULLBACK_HOLD_ATR,
+    # reset must NOT immediately re-spot pullback_seen on the same bar
+    ustate = {"pullback_seen": True, "pullback_time": 1000.0, "pullback_dir": be.TREND_BULLISH}
+    be._update_pullback_state(
+        ustate, "Abusahil", price=3775.80, ema=3769.55, atr=1.37,
+        h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BEARISH,
+        m5_trend=be.TREND_BULLISH, h1_fast_trend=be.TREND_BULLISH,
+        ema_fast=3781.22, now_ts=1060.0,
+    )
+    assert ustate["pullback_seen"] is False
+
+
+
 
 
 

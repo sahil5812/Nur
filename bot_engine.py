@@ -434,7 +434,11 @@ def _update_pullback_state(
     else:
         in_bull_zone = setup_dir == TREND_BULLISH and (-safe_atr * 1.0 <= signed_diff <= pb_buffer)
         in_bear_zone = setup_dir == TREND_BEARISH and (-pb_buffer <= signed_diff <= safe_atr * 1.0)
-    if (in_bull_zone or in_bear_zone) and slow_gap <= safe_atr * slow_cap_atr:
+    if (
+        (in_bull_zone or in_bear_zone)
+        and gap <= safe_atr * MAX_PULLBACK_HOLD_ATR
+        and slow_gap <= safe_atr * slow_cap_atr
+    ):
         if not ustate.get("pullback_seen"):
             ustate["pullback_seen"] = True
             ustate["pullback_time"] = ts
