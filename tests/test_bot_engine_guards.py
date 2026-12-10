@@ -449,6 +449,90 @@ def test_counter_h4_rf_cutoff_and_spike_candle_guard():
     assert th_with_h4 == 0.480
 
 
+def test_efficiency_ratio_directional_index_and_atr_zscore():
+    import numpy as np
+    from indicators.trend_strength import (
+        calculate_efficiency_ratio,
+        calculate_directional_index,
+        has_directional_edge,
+        compute_rolling_atr_zscore,
+    )
+
+    # Choppy alternating closes -> very low ER60 (< 0.08)
+    choppy = [3750.0 + (2.0 if i % 2 == 0 else -2.0) for i in range(65)]
+    er_chop = calculate_efficiency_ratio(choppy, period=60)
+    assert er_chop < 0.08
+
+    # Clean directional downtrend -> high ER60 and -DI > +DI
+    closes_dn = [3760.0 - 0.5 * i for i in range(65)]
+    highs_dn = [c + 0.4 for c in closes_dn]
+    lows_dn = [c - 0.4 for c in closes_dn]
+    er_trend = calculate_efficiency_ratio(closes_dn, period=60)
+    adx, pdi, mdi = calculate_directional_index(highs_dn, lows_dn, closes_dn, period=14)
+    assert er_trend > 0.90
+    assert mdi > pdi
+    assert adx > 25.0
+
+    # Chop filter blocks low-ER and wrong-DI setups in _passes_entry_action_filters
+    ok_chop, reason_chop = be._passes_entry_action_filters(
+        "SELL", price=3740.0, ema=3742.0, atr=2.5,
+        candle_open=3741.0, prev_close=3741.0, rsi_slope_5=-2.0,
+        er60=er_chop, plus_di=18.0, minus_di=28.0,
+    )
+    assert ok_chop is False
+    assert "choppy" in reason_chop
+
+    ok_di, reason_di = be._passes_entry_action_filters(
+        "SELL", price=3740.0, ema=3742.0, atr=2.5,
+        candle_open=3741.0, prev_close=3741.0, rsi_slope_5=-2.0,
+        er60=0.20, plus_di=30.0, minus_di=18.0,
+    )
+    assert ok_di is False
+    assert "DI" in reason_di
+
+    ok_edge, _ = has_directional_edge("SELL", er60=er_trend, plus_di=pdi, minus_di=mdi)
+    assert ok_edge is True
+
+    # Rolling ATR Z-score on ~$3780 Gold (ATR ~$4.0) remains centered near 0, not pegged at +3.0
+    z_atr = compute_rolling_atr_zscore(highs_dn, lows_dn, closes_dn, atr_period=14, lookback=60)
+    assert -1.5 <= z_atr <= 1.5
+    assert np.isfinite(z_atr)
+
+
+def test_rl_agent_macd_atr_normalization_and_windfall_peak_lock(monkeypatch):
+    import numpy as np
+    from rl.agent import RLAgent
+
+    obs_with_atr = RLAgent._build_observation({
+        "rsi": 55.0,
+        "macd_hist": 2.0,
+        "atr": 4.0,
+        "ema_distance_pct": 0.1,
+        "atr_normalized": 0.2,
+        "hour": 14,
+        "session": 2,
+        "position": 0,
+    })
+    assert np.isclose(obs_with_atr[1], np.tanh(2.0 / 4.0), atol=1e-6)
+
+    # Min-lot windfall (peak ₹735.84 >= 1.25x DAILY_PROFIT_TARGET ₹500) locks >=88% (~₹647) instead of 75% (₹551)
+    closed_calls = []
+    monkeypatch.setattr(be, "mt5", SimpleNamespace(ORDER_TYPE_BUY=0, ORDER_TYPE_SELL=1))
+    monkeypatch.setattr(be, "config", SimpleNamespace(PAPER_TRADING=False, DAILY_PROFIT_TARGET=500.0))
+    monkeypatch.setattr(be, "DAILY_PROFIT_TARGET", 500.0)
+    monkeypatch.setattr(be, "SYMBOL", "XAUUSDm")
+    monkeypatch.setattr(be, "_get_point_value_per_lot", lambda _s, ref_price=None: 10600.0)
+    monkeypatch.setattr(be, "close_single_position", lambda pos, px, reason, uid: closed_calls.append((pos.ticket, reason, pos.profit)) or True)
+    monkeypatch.setattr(be, "logger", SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None))
+
+    ustate_windfall = {"entry_price": 3741.79, "peak_profit": 735.84, "partial_tp_done": False, "breakeven_done": True}
+    pos_windfall = SimpleNamespace(ticket=999001, type=1, volume=0.01, profit=645.0, price_open=3741.79, sl=3739.0, magic=123456)
+    be._manage_open_position({"user_id": 5, "name": "Abusahil"}, ustate_windfall, pos_windfall, price=3735.70, atr=2.50, rsi=25.0)
+    assert len(closed_calls) == 1
+    assert closed_calls[0][1] == "Peak Profit Lock"
+    assert closed_calls[0][2] == 645.0
+
+
 
 
 

@@ -113,6 +113,7 @@ class RLAgent:
         """
         rsi: float = state.get("rsi", 50.0)
         macd_hist: float = state.get("macd_hist", 0.0)
+        atr_val: Any = state.get("atr")
         ema_dist: float = state.get("ema_distance_pct", 0.0)
         atr_norm: float = state.get("atr_normalized", 0.0)
         hour: float = state.get("hour", 12.0)
@@ -120,7 +121,8 @@ class RLAgent:
         position: int = state.get("position", 0)
 
         rsi_norm: float = float(np.clip((rsi - 50.0) / 50.0, -1.0, 1.0))
-        macd_norm: float = float(np.tanh(macd_hist))
+        macd_scaled: float = (macd_hist / max(float(atr_val), 0.01)) if atr_val is not None else macd_hist
+        macd_norm: float = float(np.tanh(macd_scaled))
         ema_norm: float = float(np.clip(ema_dist, -1.0, 1.0))
         atr_n: float = float(np.clip(atr_norm, -1.0, 1.0))
         hour_norm: float = hour / 23.0 * 2.0 - 1.0

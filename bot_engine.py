@@ -35,6 +35,7 @@ write_status = None
 connect_mt5 = ensure_connected = None
 calculate_rsi = None
 calculate_macd = None
+calculate_efficiency_ratio = calculate_directional_index = has_directional_edge = compute_rolling_atr_zscore = None
 detect_regime = get_threshold = None
 REGIME_LABELS = None
 is_news_window = None
@@ -101,6 +102,9 @@ SCALE_OUT_ATR_MULT   = 1.0    # Bank 50% partial profit once gain reaches this �
 TP_ATR_MULT          = 8.0    # Safety hard Take-Profit target (8× ATR windfall cap)
 PEAK_LOCK_ARM_ATR    = 1.50   # Arm peak-profit protection once gain reaches 1.50× ATR (~₹400 on 0.01 INR)
 PEAK_LOCK_KEEP_RATIO = 0.75   # Book 100% profit if floating profit retraces >25% from peak
+PEAK_LOCK_WINDFALL_ATR  = 2.80  # Tighten peak lock once trade reaches 2.80× ATR windfall zone
+PEAK_LOCK_WINDFALL_KEEP = 0.88  # Keep >=88% of peak on big windfalls / min-lot daily-target sweeps
+MIN_EFFICIENCY_RATIO    = 0.08  # Kaufman ER60 anti-chop threshold (filters low-expectancy whipsaws)
 MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
 MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from anchor EMA
 MAX_CONTINUATION_EMA200_ATR = 10.0  # Allow trend pullbacks to M1 EMA50 while within 10× ATR of slow EMA200
@@ -151,6 +155,7 @@ def _lazy_init():
     global calculate_score, trading_session_open, spread_ok, write_status
     global connect_mt5, ensure_connected
     global calculate_rsi, calculate_macd
+    global calculate_efficiency_ratio, calculate_directional_index, has_directional_edge, compute_rolling_atr_zscore
     global detect_regime, get_threshold, REGIME_LABELS, is_news_window
     global logger, trade_log
     global _paper, _rl_agent, _rf_filter
@@ -208,6 +213,16 @@ def _lazy_init():
     calculate_rsi = _crsi
     from indicators.macd import calculate_macd as _cmacd
     calculate_macd = _cmacd
+    from indicators.trend_strength import (
+        calculate_efficiency_ratio as _cer,
+        calculate_directional_index as _cdi,
+        has_directional_edge as _hde,
+        compute_rolling_atr_zscore as _catrz,
+    )
+    calculate_efficiency_ratio = _cer
+    calculate_directional_index = _cdi
+    has_directional_edge = _hde
+    compute_rolling_atr_zscore = _catrz
     from intelligence.regime import detect_regime as _dr, get_threshold as _gt, LABELS as _rl
     detect_regime = _dr; get_threshold = _gt; REGIME_LABELS = _rl
     from intelligence.news_filter import is_news_window as _inw
@@ -468,6 +483,39 @@ def _update_pullback_state(
     return setup_dir
 
 
+def _check_directional_edge(
+    direction: str,
+    er60: float | None = None,
+    plus_di: float | None = None,
+    minus_di: float | None = None,
+) -> tuple[bool, str]:
+    """Validate ER60 non-chop and DI dominance, safe when called before _lazy_init()."""
+    fn = has_directional_edge
+    if fn is None:
+        from indicators.trend_strength import has_directional_edge as fn
+    return fn(direction, er60=er60, plus_di=plus_di, minus_di=minus_di, min_er=MIN_EFFICIENCY_RATIO)
+
+
+def _compute_peak_lock_keep_ratio(
+    peak_profit: float,
+    safe_atr: float,
+    volume: float,
+    point_val: float,
+    daily_profit_target: float | None = None,
+) -> float:
+    """Keep 75% on normal runners; tighten to 88% on >=2.8x ATR windfalls or min-lot daily-target hits."""
+    windfall_thresh = safe_atr * PEAK_LOCK_WINDFALL_ATR * volume * point_val
+    min_lot_target_windfall = (
+        volume < 0.02
+        and daily_profit_target is not None
+        and float(daily_profit_target) > 0
+        and peak_profit >= float(daily_profit_target) * 1.25
+    )
+    if peak_profit >= windfall_thresh or min_lot_target_windfall:
+        return PEAK_LOCK_WINDFALL_KEEP
+    return PEAK_LOCK_KEEP_RATIO
+
+
 def _passes_entry_action_filters(
     direction: str,
     price: float,
@@ -478,6 +526,9 @@ def _passes_entry_action_filters(
     rsi_slope_5: float,
     last_loss_price: float = 0.0,
     live_price: float | None = None,
+    er60: float | None = None,
+    plus_di: float | None = None,
+    minus_di: float | None = None,
 ) -> tuple[bool, str]:
     """Validate structural distance, M1 candle confirmation, live tick momentum, and anti-chop."""
     safe_atr = max(float(atr), 0.1)
@@ -513,6 +564,10 @@ def _passes_entry_action_filters(
             return False, f"live tick reversing ({live_price:.2f} > {price:.2f})"
         if rsi_slope_5 > 2.0:
             return False, f"RSI momentum rising ({rsi_slope_5:+.1f})"
+
+    edge_ok, edge_reason = _check_directional_edge(direction, er60=er60, plus_di=plus_di, minus_di=minus_di)
+    if not edge_ok:
+        return False, edge_reason
 
     return True, "ok"
 
@@ -1128,9 +1183,13 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
     # ── 1. Peak Profit Lock & RSI Extreme Reversal Profit-Take ──
     peak_arm_threshold = safe_atr * PEAK_LOCK_ARM_ATR * user_position.volume * point_val
     if ustate["peak_profit"] >= peak_arm_threshold and user_position.profit > 0:
-        if user_position.profit <= ustate["peak_profit"] * PEAK_LOCK_KEEP_RATIO:
+        daily_tgt = DAILY_PROFIT_TARGET if DAILY_PROFIT_TARGET is not None else getattr(config, "DAILY_PROFIT_TARGET", None)
+        keep_ratio = _compute_peak_lock_keep_ratio(
+            ustate["peak_profit"], safe_atr, user_position.volume, point_val, daily_profit_target=daily_tgt
+        )
+        if user_position.profit <= ustate["peak_profit"] * keep_ratio:
             logger.info(
-                f"💎 User {user['name']} Peak Profit Lock triggered @ {price:.2f} | "
+                f"💎 User {user['name']} Peak Profit Lock ({int(keep_ratio * 100)}%) triggered @ {price:.2f} | "
                 f"Booking +{user_position.profit:.2f} (peak was +{ustate['peak_profit']:.2f})"
             )
             close_single_position(user_position, price, "Peak Profit Lock", user_id)
@@ -1550,7 +1609,7 @@ def _tick() -> None:
     tick = mt5.symbol_info_tick(SYMBOL)
 
     # ── Fetch full M1 + M5 + H1 + H4 data only when a new candle closed ──
-    m1_rates = mt5.copy_rates_from_pos(SYMBOL, M1_TF, 0, EMA_PERIOD + ATR_PERIOD + 40)
+    m1_rates = mt5.copy_rates_from_pos(SYMBOL, M1_TF, 0, EMA_PERIOD + ATR_PERIOD + 65)
     m5_rates = mt5.copy_rates_from_pos(SYMBOL, M5_TF, 0, EMA_PERIOD + 3) if M5_TF is not None else None
     h1_rates = mt5.copy_rates_from_pos(SYMBOL, H1_TF, 0, EMA_PERIOD + 3)
     h4_rates = mt5.copy_rates_from_pos(SYMBOL, H4_TF, 0, EMA_PERIOD + 3)
@@ -1559,31 +1618,36 @@ def _tick() -> None:
             h1_rates is None or len(h1_rates) < EMA_PERIOD + 3):
         time.sleep(SLEEP_TIME); return
 
-    closes = [r["close"] for r in m1_rates]
+    # Use strictly CLOSED candles (exclude live forming bar [-1]) to eliminate bar-open ATR/RSI noise
+    m1_closed = m1_rates[:-1]
+    closes = [r["close"] for r in m1_closed]
+    highs  = [r["high"] for r in m1_closed]
+    lows   = [r["low"] for r in m1_closed]
     ema    = calculate_ema(closes[-EMA_PERIOD:], EMA_PERIOD)
     m1_ema_fast = calculate_ema(closes[-min(50, len(closes)):], min(50, len(closes)))
-    price  = last_closed["close"]
+    price  = float(last_closed["close"])
 
     # Update global variables for manual trades
     globals()["_current_ema"] = ema
 
-    # ATR
+    # ATR on closed bars
     atr_vals = [
-        max(m1_rates[i]["high"] - m1_rates[i]["low"],
-            abs(m1_rates[i]["high"] - m1_rates[i-1]["close"]),
-            abs(m1_rates[i]["low"]  - m1_rates[i-1]["close"]))
+        max(m1_closed[i]["high"] - m1_closed[i]["low"],
+            abs(m1_closed[i]["high"] - m1_closed[i-1]["close"]),
+            abs(m1_closed[i]["low"]  - m1_closed[i-1]["close"]))
         for i in range(-ATR_PERIOD, 0)
     ]
     atr = sum(atr_vals) / ATR_PERIOD
     globals()["_current_atr"] = atr
 
-    # ── M5 structure (aligned with RF training z_m5 + MTF confirmation) ──
+    # ── M5 structure (closed bars only, aligned with RF training z_m5) ──
     m5_ema = None
     m5_trend = None
-    if m5_rates is not None and len(m5_rates) >= EMA_PERIOD + 3:
-        m5_closes = [r["close"] for r in m5_rates]
+    if m5_rates is not None and len(m5_rates) >= EMA_PERIOD + 2:
+        m5_closed = m5_rates[:-1]
+        m5_closes = [r["close"] for r in m5_closed]
         m5_ema = calculate_ema(m5_closes[-EMA_PERIOD:], EMA_PERIOD)
-        m5_price = m5_rates[-2]["close"]
+        m5_price = m5_closed[-1]["close"]
         if m5_price > m5_ema:
             m5_trend = TREND_BULLISH
         elif m5_price < m5_ema:
@@ -1591,11 +1655,12 @@ def _tick() -> None:
         else:
             m5_trend = TREND_NONE
 
-    # ── H1 trend (slow 200h EMA + responsive 50h EMA) ─────────
-    h1_closes = [r["close"] for r in h1_rates]
+    # ── H1 trend (slow 200h EMA + responsive 50h EMA, closed bars only) ──
+    h1_closed = h1_rates[:-1]
+    h1_closes = [r["close"] for r in h1_closed]
     h1_ema    = calculate_ema(h1_closes[-EMA_PERIOD:], EMA_PERIOD)
     h1_ema_fast = calculate_ema(h1_closes[-min(50, len(h1_closes)):], min(50, len(h1_closes)))
-    h1_price  = h1_rates[-2]["close"]
+    h1_price  = h1_closed[-1]["close"]
     if   h1_price > h1_ema: h1_trend = TREND_BULLISH
     elif h1_price < h1_ema: h1_trend = TREND_BEARISH
     else:                   h1_trend = TREND_NONE
@@ -1603,20 +1668,24 @@ def _tick() -> None:
     elif h1_price < h1_ema_fast: h1_fast_trend = TREND_BEARISH
     else:                        h1_fast_trend = TREND_NONE
 
-    # ── H4 bias (Phase 2) ─────────────────────────────────────
+    # ── H4 bias (Phase 2, closed bars only) ───────────────────
     h4_trend = TREND_NONE
     h4_ema   = None
-    if h4_rates is not None and len(h4_rates) >= EMA_PERIOD + 3:
-        h4_closes = [r["close"] for r in h4_rates]
+    if h4_rates is not None and len(h4_rates) >= EMA_PERIOD + 2:
+        h4_closed = h4_rates[:-1]
+        h4_closes = [r["close"] for r in h4_closed]
         h4_ema    = calculate_ema(h4_closes[-EMA_PERIOD:], EMA_PERIOD)
-        h4_price  = h4_rates[-2]["close"]
+        h4_price  = h4_closed[-1]["close"]
         if   h4_price > h4_ema: h4_trend = TREND_BULLISH
         elif h4_price < h4_ema: h4_trend = TREND_BEARISH
 
-    # ── RSI + MACD (Phase 2) ──────────────────────────────────
+    # ── RSI + MACD + Trend Quality (ER60, ADX/+DI/-DI) on closed bars ──
     rsi              = calculate_rsi(closes, period=14)
     globals()["_last_rsi"] = rsi
     macd_l, macd_s, _ = calculate_macd(closes)
+    er60 = calculate_efficiency_ratio(closes, period=60)
+    adx_val, plus_di, minus_di = calculate_directional_index(highs, lows, closes, period=14)
+    atr_norm_val = compute_rolling_atr_zscore(highs, lows, closes, atr_period=ATR_PERIOD, lookback=60)
 
     # ── Regime detection (Phase 2) ────────────────────────────
     _ema_history.append(ema)
@@ -1701,8 +1770,9 @@ def _tick() -> None:
         "rsi":              rsi,
         "rsi_slope_5":      rsi_slope_5_val,
         "macd_hist":        macd_l - macd_s,
+        "atr":              atr,
         "ema_distance_pct": (price - ema) / max(ema, 1.0) * 100.0,
-        "atr_normalized":   (atr - 1.5) / 1.0,
+        "atr_normalized":   atr_norm_val,
         "z_m1":             z_m1_val,
         "z_h1":             z_h1_val,
         "z_m5":             z_m5_val,
@@ -1717,7 +1787,7 @@ def _tick() -> None:
         "session_ny":       1.0 if 12 <= _h < 21 else 0.0,
         "session_asian":    1.0 if 0 <= _h < 8 else 0.0,
         "position":         0,
-        "log_ret":          math.log(closes[-2] / closes[-3]) if len(closes) >= 3 else 0.0,
+        "log_ret":          math.log(max(closes[-1], 1e-8) / max(closes[-2], 1e-8)) if len(closes) >= 2 else 0.0,
         "candle_time":      last_candle_time,
     }
     if _rf_filter is not None and getattr(_rf_filter, "is_fitted", False):
@@ -1817,30 +1887,8 @@ def _tick() -> None:
             _pos_code = 0  # flat
             if user_position:
                 _pos_code = 1 if user_position.type == mt5.ORDER_TYPE_BUY else 2
-            _h = datetime.now(timezone.utc).hour
-            _rl_state = {
-                "rsi":              rsi,
-                "rsi_slope_5":      rsi_slope_5_val,
-                "macd_hist":        macd_l - macd_s,
-                "ema_distance_pct": (price - ema) / max(ema, 1.0) * 100.0,
-                "atr_normalized":   (atr - 1.5) / 1.0,  # rough normalization
-                "z_m1":             z_m1_val,
-                "z_h1":             z_h1_val,
-                "z_m5":             z_m5_val,
-                "z_alignment":      z_align_val,
-                "realized_vol_20":  realized_vol_20_val,
-                "spread_ratio":     spread_ratio_val,
-                "hour":             _h,
-                "hour_sin":         math.sin(2 * math.pi * _h / 24.0),
-                "hour_cos":         math.cos(2 * math.pi * _h / 24.0),
-                "session":          0 if _get_session() == "ASIAN" else (1 if _get_session() == "LONDON" else 2),
-                "session_london":   1.0 if 7 <= _h < 16 else 0.0,
-                "session_ny":       1.0 if 12 <= _h < 21 else 0.0,
-                "session_asian":    1.0 if 0 <= _h < 8 else 0.0,
-                "position":         _pos_code,
-                "log_ret":          math.log(closes[-2] / closes[-3]) if len(closes) >= 3 else 0.0,
-                "candle_time":      last_candle_time,
-            }
+            _rl_state = dict(_base_rl_state)
+            _rl_state["position"] = _pos_code
             try:
                 rl_action = _rl_agent.predict(_rl_state)
                 rl_conf   = _rl_agent.get_confidence(_rl_state)
@@ -1868,11 +1916,12 @@ def _tick() -> None:
                     setup_dir, price, ema, atr, ema_fast=m1_ema_fast
                 )
                 candle_open = float(last_closed["open"])
-                prev_close = float(closes[-3]) if len(closes) >= 3 else price
+                prev_close = float(closes[-2]) if len(closes) >= 2 else price
                 live_px = (tick.ask if cand_dir == "BUY" else tick.bid) if tick else None
                 filter_ok, filter_reason = _passes_entry_action_filters(
                     cand_dir, price, anchor_ema, atr, candle_open, prev_close,
                     rsi_slope_5_val, ustate.get("last_loss_price", 0.0), live_price=live_px,
+                    er60=er60, plus_di=plus_di, minus_di=minus_di,
                 )
                 if not filter_ok:
                     logger.debug(f"User {user['name']} {cand_dir} skipped ({anchor_name}): {filter_reason}")
@@ -1892,7 +1941,11 @@ def _tick() -> None:
                 cautious_lag = (setup_dir != h1_trend)
                 mtf_sustained = (m5_trend == setup_dir and h1_fast_trend == setup_dir)
                 effective_risk_mult = risk_multiplier * (0.60 if (counter_h4 or cautious_lag) else 1.0)
-                logger.info(f"User {user['name']} {cand_dir} ({anchor_name}) score={score}/{min_req_score} | h4={h4_trend} m5={m5_trend} (risk={effective_risk_mult:.2f}x) | {reasons}")
+                logger.info(
+                    f"User {user['name']} {cand_dir} ({anchor_name}) score={score}/{min_req_score} | "
+                    f"h4={h4_trend} m5={m5_trend} er60={er60:.2f} di={plus_di:.1f}/{minus_di:.1f} "
+                    f"(risk={effective_risk_mult:.2f}x) | {reasons}"
+                )
                 if score >= min_req_score:
                     vetoed, opp_dir, opp_conf = _is_opposite_rl_veto(cand_dir, rl_action, rl_conf, rl_degenerate)
                     if vetoed:
