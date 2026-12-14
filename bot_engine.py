@@ -103,6 +103,7 @@ TP_ATR_MULT          = 8.0    # Safety hard Take-Profit target (8× ATR windfall
 PEAK_LOCK_ARM_ATR    = 1.50   # Arm peak-profit protection once gain reaches 1.50× ATR (~₹400 on 0.01 INR)
 PEAK_LOCK_KEEP_RATIO = 0.75   # Book 100% profit if floating profit retraces >25% from peak
 PEAK_LOCK_WINDFALL_ATR  = 2.80  # Tighten peak lock once trade reaches 2.80× ATR windfall zone
+PEAK_LOCK_TARGET_KEEP   = 0.85  # Keep >=85% once a non-splittable min-lot trade crosses daily profit target
 PEAK_LOCK_WINDFALL_KEEP = 0.88  # Keep >=88% of peak on big windfalls / min-lot daily-target sweeps
 MIN_EFFICIENCY_RATIO    = 0.08  # Kaufman ER60 anti-chop threshold (filters low-expectancy whipsaws)
 MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
@@ -496,6 +497,19 @@ def _check_directional_edge(
     return fn(direction, er60=er60, plus_di=plus_di, minus_di=minus_di, min_er=MIN_EFFICIENCY_RATIO)
 
 
+def _compute_peak_lock_arm_threshold(
+    safe_atr: float,
+    volume: float,
+    point_val: float,
+    daily_profit_target: float | None = None,
+) -> float:
+    """Arm Peak Profit Lock at 1.50x ATR, capped at 80% of daily target on non-splittable min-lots."""
+    atr_thresh = safe_atr * PEAK_LOCK_ARM_ATR * volume * point_val
+    if volume < 0.02 and daily_profit_target is not None and float(daily_profit_target) > 0:
+        return min(atr_thresh, float(daily_profit_target) * 0.80)
+    return atr_thresh
+
+
 def _compute_peak_lock_keep_ratio(
     peak_profit: float,
     safe_atr: float,
@@ -503,16 +517,17 @@ def _compute_peak_lock_keep_ratio(
     point_val: float,
     daily_profit_target: float | None = None,
 ) -> float:
-    """Keep 75% on normal runners; tighten to 88% on >=2.8x ATR windfalls or min-lot daily-target hits."""
+    """Keep 75% on normal runners, 85% once min-lot reaches daily target, and 88% on windfalls."""
     windfall_thresh = safe_atr * PEAK_LOCK_WINDFALL_ATR * volume * point_val
-    min_lot_target_windfall = (
+    has_min_lot_target = (
         volume < 0.02
         and daily_profit_target is not None
         and float(daily_profit_target) > 0
-        and peak_profit >= float(daily_profit_target) * 1.25
     )
-    if peak_profit >= windfall_thresh or min_lot_target_windfall:
+    if peak_profit >= windfall_thresh or (has_min_lot_target and peak_profit >= float(daily_profit_target) * 1.25):
         return PEAK_LOCK_WINDFALL_KEEP
+    if has_min_lot_target and peak_profit >= float(daily_profit_target):
+        return PEAK_LOCK_TARGET_KEEP
     return PEAK_LOCK_KEEP_RATIO
 
 
@@ -1181,9 +1196,11 @@ def _manage_open_position(user: dict, ustate: dict, user_position, price: float,
     point_val = _get_point_value_per_lot(SYMBOL, ref_price=price)
 
     # ── 1. Peak Profit Lock & RSI Extreme Reversal Profit-Take ──
-    peak_arm_threshold = safe_atr * PEAK_LOCK_ARM_ATR * user_position.volume * point_val
+    daily_tgt = DAILY_PROFIT_TARGET if DAILY_PROFIT_TARGET is not None else getattr(config, "DAILY_PROFIT_TARGET", None)
+    peak_arm_threshold = _compute_peak_lock_arm_threshold(
+        safe_atr, user_position.volume, point_val, daily_profit_target=daily_tgt
+    )
     if ustate["peak_profit"] >= peak_arm_threshold and user_position.profit > 0:
-        daily_tgt = DAILY_PROFIT_TARGET if DAILY_PROFIT_TARGET is not None else getattr(config, "DAILY_PROFIT_TARGET", None)
         keep_ratio = _compute_peak_lock_keep_ratio(
             ustate["peak_profit"], safe_atr, user_position.volume, point_val, daily_profit_target=daily_tgt
         )

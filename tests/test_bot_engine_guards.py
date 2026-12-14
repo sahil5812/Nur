@@ -532,6 +532,16 @@ def test_rl_agent_macd_atr_normalization_and_windfall_peak_lock(monkeypatch):
     assert closed_calls[0][1] == "Peak Profit Lock"
     assert closed_calls[0][2] == 645.0
 
+    # High-ATR min-lot daily-target hit (20:51 case: ATR=4.22 -> ATR arm=671 > 500 target, peak=523.96):
+    # Arm cap (80% of 500 = 400) arms lock, and 85% target keep ratio books at 440 instead of bleeding to 199.80
+    assert be._compute_peak_lock_arm_threshold(4.22, 0.01, 10600.0, daily_profit_target=500.0) == 400.0
+    ustate_high_atr = {"entry_price": 3678.64, "peak_profit": 523.96, "partial_tp_done": False, "breakeven_done": True}
+    pos_high_atr = SimpleNamespace(ticket=999002, type=1, volume=0.01, profit=440.0, price_open=3678.64, sl=3676.69, magic=123456)
+    be._manage_open_position({"user_id": 5, "name": "Abusahil"}, ustate_high_atr, pos_high_atr, price=3674.30, atr=4.22, rsi=38.0)
+    assert len(closed_calls) == 2
+    assert closed_calls[1][1] == "Peak Profit Lock"
+    assert closed_calls[1][2] == 440.0
+
 
 
 
