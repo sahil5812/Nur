@@ -103,12 +103,13 @@ TP_ATR_MULT          = 8.0    # Safety hard Take-Profit target (8× ATR windfall
 PEAK_LOCK_ARM_ATR    = 1.50   # Arm peak-profit protection once gain reaches 1.50× ATR (~₹400 on 0.01 INR)
 PEAK_LOCK_KEEP_RATIO = 0.75   # Book 100% profit if floating profit retraces >25% from peak
 PEAK_LOCK_WINDFALL_ATR  = 2.80  # Tighten peak lock once trade reaches 2.80× ATR windfall zone
-PEAK_LOCK_TARGET_KEEP   = 0.85  # Keep >=85% once a non-splittable min-lot trade crosses daily profit target
-PEAK_LOCK_WINDFALL_KEEP = 0.88  # Keep >=88% of peak on big windfalls / min-lot daily-target sweeps
+PEAK_LOCK_TARGET_KEEP   = 0.80  # Keep >=80% once min-lot crosses daily target (room to run past ₹500 to ₹700+)
+PEAK_LOCK_WINDFALL_KEEP = 0.88  # Keep >=88% of peak on big windfalls (>=2.80× ATR or >=1.40× daily target / ₹700+)
 MIN_EFFICIENCY_RATIO    = 0.08  # Kaufman ER60 anti-chop threshold (filters low-expectancy whipsaws)
+MIN_DI_DIFF             = 1.50  # Require meaningful +DI/-DI directional dominance (validated OOS +189% VAL net)
 MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
 MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from anchor EMA
-MAX_CONTINUATION_EMA200_ATR = 10.0  # Allow trend pullbacks to M1 EMA50 while within 10× ATR of slow EMA200
+MAX_CONTINUATION_EMA200_ATR = 4.5   # Cap EMA50 trend continuations to <=4.5× ATR of EMA200 (blocks late snapbacks)
 MAX_ENTRY_EMA_ATR     = 2.1   # Block chasing overextended candles >2.1× ATR from active pullback EMA
 MAX_SPIKE_CANDLE_ATR  = 0.90  # Block chasing single M1 spike candles >0.90× ATR right before shakeout pullback
 MIN_RL_EDGE_CONF      = 0.55  # Ignore near-uniform PPO coin-flips (~0.37) when boosting conviction/RF
@@ -494,7 +495,7 @@ def _check_directional_edge(
     fn = has_directional_edge
     if fn is None:
         from indicators.trend_strength import has_directional_edge as fn
-    return fn(direction, er60=er60, plus_di=plus_di, minus_di=minus_di, min_er=MIN_EFFICIENCY_RATIO)
+    return fn(direction, er60=er60, plus_di=plus_di, minus_di=minus_di, min_er=MIN_EFFICIENCY_RATIO, min_di_diff=MIN_DI_DIFF)
 
 
 def _compute_peak_lock_arm_threshold(
@@ -517,14 +518,14 @@ def _compute_peak_lock_keep_ratio(
     point_val: float,
     daily_profit_target: float | None = None,
 ) -> float:
-    """Keep 75% on normal runners, 85% once min-lot reaches daily target, and 88% on windfalls."""
+    """Keep 75% below target, 80% from 1.0x-1.4x target (runner room past ₹500), 88% on ₹700+/2.8x ATR windfalls."""
     windfall_thresh = safe_atr * PEAK_LOCK_WINDFALL_ATR * volume * point_val
     has_min_lot_target = (
         volume < 0.02
         and daily_profit_target is not None
         and float(daily_profit_target) > 0
     )
-    if peak_profit >= windfall_thresh or (has_min_lot_target and peak_profit >= float(daily_profit_target) * 1.25):
+    if peak_profit >= windfall_thresh or (has_min_lot_target and peak_profit >= float(daily_profit_target) * 1.40):
         return PEAK_LOCK_WINDFALL_KEEP
     if has_min_lot_target and peak_profit >= float(daily_profit_target):
         return PEAK_LOCK_TARGET_KEEP

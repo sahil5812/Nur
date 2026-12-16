@@ -490,8 +490,26 @@ def test_efficiency_ratio_directional_index_and_atr_zscore():
     assert ok_di is False
     assert "DI" in reason_di
 
-    ok_edge, _ = has_directional_edge("SELL", er60=er_trend, plus_di=pdi, minus_di=mdi)
+    ok_weak_di, reason_weak_di = be._passes_entry_action_filters(
+        "SELL", price=3740.0, ema=3742.0, atr=2.5,
+        candle_open=3741.0, prev_close=3741.0, rsi_slope_5=-2.0,
+        er60=0.20, plus_di=20.0, minus_di=21.0,
+    )
+    assert ok_weak_di is False
+    assert "DI" in reason_weak_di
+
+    ok_edge, _ = has_directional_edge("SELL", er60=er_trend, plus_di=pdi, minus_di=mdi, min_di_diff=be.MIN_DI_DIFF)
     assert ok_edge is True
+
+    # EMA50 continuation must be rejected beyond 4.5x ATR from slow EMA200 (blocks late snapback chases)
+    ustate_far = {"pullback_seen": False, "pullback_time": None, "pullback_dir": be.TREND_NONE}
+    be._update_pullback_state(
+        ustate_far, "Test", price=3625.0, ema=3617.0, atr=1.22,
+        h1_trend=be.TREND_BULLISH, h4_trend=be.TREND_BULLISH,
+        m5_trend=be.TREND_BULLISH, h1_fast_trend=be.TREND_BULLISH,
+        ema_fast=3624.5, now_ts=1000.0,
+    )
+    assert ustate_far["pullback_seen"] is False
 
     # Rolling ATR Z-score on ~$3780 Gold (ATR ~$4.0) remains centered near 0, not pegged at +3.0
     z_atr = compute_rolling_atr_zscore(highs_dn, lows_dn, closes_dn, atr_period=14, lookback=60)
@@ -533,14 +551,15 @@ def test_rl_agent_macd_atr_normalization_and_windfall_peak_lock(monkeypatch):
     assert closed_calls[0][2] == 645.0
 
     # High-ATR min-lot daily-target hit (20:51 case: ATR=4.22 -> ATR arm=671 > 500 target, peak=523.96):
-    # Arm cap (80% of 500 = 400) arms lock, and 85% target keep ratio books at 440 instead of bleeding to 199.80
+    # Arm cap (80% of 500 = 400) arms lock, and 80% target keep ratio (419.17) leaves room past 500 while blocking bleed to 199.80
     assert be._compute_peak_lock_arm_threshold(4.22, 0.01, 10600.0, daily_profit_target=500.0) == 400.0
+    assert be._compute_peak_lock_keep_ratio(523.96, 4.22, 0.01, 10600.0, daily_profit_target=500.0) == 0.80
     ustate_high_atr = {"entry_price": 3678.64, "peak_profit": 523.96, "partial_tp_done": False, "breakeven_done": True}
-    pos_high_atr = SimpleNamespace(ticket=999002, type=1, volume=0.01, profit=440.0, price_open=3678.64, sl=3676.69, magic=123456)
+    pos_high_atr = SimpleNamespace(ticket=999002, type=1, volume=0.01, profit=415.0, price_open=3678.64, sl=3676.69, magic=123456)
     be._manage_open_position({"user_id": 5, "name": "Abusahil"}, ustate_high_atr, pos_high_atr, price=3674.30, atr=4.22, rsi=38.0)
     assert len(closed_calls) == 2
     assert closed_calls[1][1] == "Peak Profit Lock"
-    assert closed_calls[1][2] == 440.0
+    assert closed_calls[1][2] == 415.0
 
 
 
