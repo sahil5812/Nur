@@ -350,11 +350,11 @@ def test_opposite_rl_veto_guard():
 def test_inr_pnl_threshold_and_sl_risk_budget_cap(monkeypatch):
     from agent import calculate_score
 
-    # 1. Overbought 11:26 top (RSI=70.9 > 67.5) and overextended gap (5.68 > 1.8 * 2.68) blocked
+    # 1. Overbought 11:26 top (RSI=70.9 > 67.5) and overextended gap (> 2.6 * 2.68 = 6.97) blocked
     assert 70.9 > be.RSI_OVERBOUGHT_BLOCK
     ok_ext, reason_ext = be._passes_entry_action_filters(
-        "BUY", price=3784.91, ema=3779.23, atr=2.68,
-        candle_open=3782.06, prev_close=3782.06, rsi_slope_5=3.0,
+        "BUY", price=3786.50, ema=3779.23, atr=2.68,
+        candle_open=3784.00, prev_close=3784.50, rsi_slope_5=3.0,
     )
     assert ok_ext is False
     assert "overextended" in reason_ext
@@ -425,13 +425,20 @@ def test_ema50_deep_retracement_does_not_reset_and_respot_same_tick():
 
 
 def test_counter_h4_rf_cutoff_and_spike_candle_guard():
-    # 1. 19:01-style spike candle (+$2.45 jump in 1 minute @ ATR=2.5) must be blocked before shakeout SL
+    # 1. True exhaustion spike (> 1.60x ATR, e.g. +$4.50 jump in 1 minute @ ATR=2.5) must be blocked
     ok_spike, reason_spike = be._passes_entry_action_filters(
-        "BUY", price=3778.61, ema=3776.64, atr=2.50,
-        candle_open=3776.20, prev_close=3776.16, rsi_slope_5=16.0,
+        "BUY", price=3780.70, ema=3776.64, atr=2.50,
+        candle_open=3776.20, prev_close=3776.20, rsi_slope_5=16.0,
     )
     assert ok_spike is False
     assert "spike" in reason_spike
+
+    # Normal breakdown candle (~0.95x ATR @ 2.23x ATR gap with prior 5-bar pullback RSI bounce +8.4) MUST PASS (20:55 regression)
+    ok_pullback_sell, _ = be._passes_entry_action_filters(
+        "SELL", price=3629.69, ema=3637.47, atr=3.49,
+        candle_open=3633.00, prev_close=3633.00, rsi_slope_5=8.4,
+    )
+    assert ok_pullback_sell is True
 
     # Calm post-pullback bounce (+$0.80 move @ ATR=2.5) passes
     ok_calm, _ = be._passes_entry_action_filters(

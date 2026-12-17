@@ -110,8 +110,8 @@ MIN_DI_DIFF             = 1.50  # Require meaningful +DI/-DI directional dominan
 MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
 MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from anchor EMA
 MAX_CONTINUATION_EMA200_ATR = 4.5   # Cap EMA50 trend continuations to <=4.5× ATR of EMA200 (blocks late snapbacks)
-MAX_ENTRY_EMA_ATR     = 2.1   # Block chasing overextended candles >2.1× ATR from active pullback EMA
-MAX_SPIKE_CANDLE_ATR  = 0.90  # Block chasing single M1 spike candles >0.90× ATR right before shakeout pullback
+MAX_ENTRY_EMA_ATR     = 2.6   # Allow pullback confirmation closes up to 2.6× ATR while blocking chasing tops
+MAX_SPIKE_CANDLE_ATR  = 1.60  # Only block true exhaustion spikes >1.60× ATR (lets 0.95-1.5x breakout bars pass)
 MIN_RL_EDGE_CONF      = 0.55  # Ignore near-uniform PPO coin-flips (~0.37) when boosting conviction/RF
 OPPOSITE_RL_VETO_CONF = 0.85  # Block entries when PPO strongly predicts the opposite direction
 
@@ -571,15 +571,15 @@ def _passes_entry_action_filters(
             return False, "M1 candle not bullish/breaking higher"
         if live_price is not None and (live_price <= ema or live_price < price - safe_atr * 0.15):
             return False, f"live tick reversing ({live_price:.2f} < {price:.2f})"
-        if rsi_slope_5 < -2.0:
-            return False, f"RSI momentum falling ({rsi_slope_5:.1f})"
+        if rsi_slope_5 < -12.0:
+            return False, f"RSI momentum crashing ({rsi_slope_5:.1f})"
     else:
         if not (price < candle_open and price < prev_close):
             return False, "M1 candle not bearish/breaking lower"
         if live_price is not None and (live_price >= ema or live_price > price + safe_atr * 0.15):
             return False, f"live tick reversing ({live_price:.2f} > {price:.2f})"
-        if rsi_slope_5 > 2.0:
-            return False, f"RSI momentum rising ({rsi_slope_5:+.1f})"
+        if rsi_slope_5 > 12.0:
+            return False, f"RSI momentum surging ({rsi_slope_5:+.1f})"
 
     edge_ok, edge_reason = _check_directional_edge(direction, er60=er60, plus_di=plus_di, minus_di=minus_di)
     if not edge_ok:
@@ -1942,8 +1942,11 @@ def _tick() -> None:
                     er60=er60, plus_di=plus_di, minus_di=minus_di,
                 )
                 if not filter_ok:
-                    logger.debug(f"User {user['name']} {cand_dir} skipped ({anchor_name}): {filter_reason}")
+                    if ustate.get("_last_skip_reason") != filter_reason:
+                        ustate["_last_skip_reason"] = filter_reason
+                        logger.info(f"User {user['name']} {cand_dir} skipped ({anchor_name}): {filter_reason}")
                     continue
+                ustate.pop("_last_skip_reason", None)
 
                 score, reasons = calculate_score(
                     True, ustate["pullback_seen"], atr, price, anchor_ema, True,
