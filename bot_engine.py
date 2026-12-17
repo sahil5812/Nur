@@ -105,8 +105,9 @@ PEAK_LOCK_KEEP_RATIO = 0.75   # Book 100% profit if floating profit retraces >25
 PEAK_LOCK_WINDFALL_ATR  = 2.80  # Tighten peak lock once trade reaches 2.80× ATR windfall zone
 PEAK_LOCK_TARGET_KEEP   = 0.80  # Keep >=80% once min-lot crosses daily target (room to run past ₹500 to ₹700+)
 PEAK_LOCK_WINDFALL_KEEP = 0.88  # Keep >=88% of peak on big windfalls (>=2.80× ATR or >=1.40× daily target / ₹700+)
-MIN_EFFICIENCY_RATIO    = 0.08  # Kaufman ER60 anti-chop threshold (filters low-expectancy whipsaws)
+MIN_EFFICIENCY_RATIO    = 0.07  # Kaufman ER60 anti-chop threshold (captures clean 0.076 breakdowns while blocking <0.07 chop)
 MIN_DI_DIFF             = 1.50  # Require meaningful +DI/-DI directional dominance (validated OOS +189% VAL net)
+ANTI_CHOP_TTL_SECS      = 600   # Expire anti-chop price lock 10 minutes after a losing trade
 MAX_PULLBACK_AGE_SECS = 900   # Expire stale pullback flags after 15 minutes
 MAX_PULLBACK_HOLD_ATR = 3.8   # Reset pullback_seen if price moves >3.8× ATR away from anchor EMA
 MAX_CONTINUATION_EMA200_ATR = 4.5   # Cap EMA50 trend continuations to <=4.5× ATR of EMA200 (blocks late snapbacks)
@@ -315,6 +316,7 @@ def _get_user_state(user_id: int) -> dict:
             "tp": 0.0,
             "custom_cooldown": 30,
             "last_loss_price": 0.0,
+            "last_loss_time": 0.0,
             "last_trade_pnl": 0.0,
         }
     return _user_states[user_id]
@@ -545,6 +547,8 @@ def _passes_entry_action_filters(
     er60: float | None = None,
     plus_di: float | None = None,
     minus_di: float | None = None,
+    last_loss_time: float = 0.0,
+    now_ts: float | None = None,
 ) -> tuple[bool, str]:
     """Validate structural distance, M1 candle confirmation, live tick momentum, and anti-chop."""
     safe_atr = max(float(atr), 0.1)
@@ -559,7 +563,9 @@ def _passes_entry_action_filters(
         return False, f"consolidation (gap={gap:.2f})"
     if gap > safe_atr * MAX_ENTRY_EMA_ATR:
         return False, f"overextended (gap={gap:.2f} > {safe_atr * MAX_ENTRY_EMA_ATR:.2f})"
-    if last_loss_price > 0 and abs(price - last_loss_price) < (safe_atr * 0.5):
+    ts = time.time() if now_ts is None else now_ts
+    anti_chop_active = last_loss_price > 0 and (last_loss_time <= 0 or (ts - float(last_loss_time)) < ANTI_CHOP_TTL_SECS)
+    if anti_chop_active and abs(price - last_loss_price) < (safe_atr * 0.5):
         return False, "anti-chop level"
 
     candle_move = max(abs(price - candle_open), abs(price - prev_close))
@@ -978,11 +984,13 @@ def _handle_trade_closed(
             # Smart Post-Loss Cooldown: 180s (3 minutes) to avoid chop whipsaws
             ustate["custom_cooldown"] = 180
             ustate["last_loss_price"] = ustate.get("entry_price", exit_price)
+            ustate["last_loss_time"] = ustate["last_trade_time"]
             logger.info(f"User {user_name} trade closed with LOSS ({pnl:.2f}) → Extended 3-min cooldown active to prevent chop whipsaw.")
         else:
             # Win trade: standard 30s cooldown
             ustate["custom_cooldown"] = COOLDOWN_SECONDS or 30
             ustate["last_loss_price"] = 0.0
+            ustate["last_loss_time"] = 0.0
 
 
 def load_pending_commands(user_id: int) -> list[dict]:
@@ -1940,6 +1948,7 @@ def _tick() -> None:
                     cand_dir, price, anchor_ema, atr, candle_open, prev_close,
                     rsi_slope_5_val, ustate.get("last_loss_price", 0.0), live_price=live_px,
                     er60=er60, plus_di=plus_di, minus_di=minus_di,
+                    last_loss_time=ustate.get("last_loss_time", 0.0),
                 )
                 if not filter_ok:
                     if ustate.get("_last_skip_reason") != filter_reason:

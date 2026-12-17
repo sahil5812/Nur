@@ -569,6 +569,50 @@ def test_rl_agent_macd_atr_normalization_and_windfall_peak_lock(monkeypatch):
     assert closed_calls[1][2] == 415.0
 
 
+def test_single_loss_score_recovery_and_anti_chop_ttl():
+    from agent import calculate_score
+
+    # 20:30 regression: single normal SL (-410.17 on -450 limit, loss_streak=1) + MACD bearish (+10)
+    # must NOT be double-penalized -30 down to 65/75; should score 75 and allow recovery setup
+    stats_1loss = {"loss_streak": 1, "win_streak": 0, "today_pnl": -410.17}
+    score_1l, reasons_1l = calculate_score(
+        True, True, 3.0, 3668.65, 3671.50, True,
+        rsi=38.4, macd_line=-0.326, macd_signal=0.315, direction="SELL",
+        stats=stats_1loss, daily_loss_limit=-450.0, daily_profit_target=500.0,
+    )
+    assert score_1l == 75
+    assert "-10 Daily PnL weak" in reasons_1l
+
+    # Two-loss streak retains full -20 Daily PnL weak + -20 streak penalty to stop revenge chop
+    stats_2loss = {"loss_streak": 2, "win_streak": 0, "today_pnl": -410.17}
+    score_2l, reasons_2l = calculate_score(
+        True, True, 3.0, 3668.65, 3671.50, True,
+        rsi=38.4, macd_line=-0.326, macd_signal=0.315, direction="SELL",
+        stats=stats_2loss, daily_loss_limit=-450.0, daily_profit_target=500.0,
+    )
+    assert score_2l == 55
+    assert "-20 Daily PnL weak" in reasons_2l
+
+    # anti-chop price blocks within 10 minutes (< 600s), expires cleanly after 10 minutes
+    t0 = 1_700_000_000.0
+    ok_recent, reason_recent = be._passes_entry_action_filters(
+        "SELL", price=3670.59, ema=3673.50, atr=3.0,
+        candle_open=3672.00, prev_close=3671.80, rsi_slope_5=-1.0,
+        last_loss_price=3670.16, last_loss_time=t0, now_ts=t0 + 300.0,
+        er60=0.076, plus_di=14.2, minus_di=24.1,
+    )
+    assert ok_recent is False
+    assert "anti-chop" in reason_recent
+
+    ok_expired, _ = be._passes_entry_action_filters(
+        "SELL", price=3670.59, ema=3673.50, atr=3.0,
+        candle_open=3672.00, prev_close=3671.80, rsi_slope_5=-1.0,
+        last_loss_price=3670.16, last_loss_time=t0, now_ts=t0 + 650.0,
+        er60=0.076, plus_di=14.2, minus_di=24.1,
+    )
+    assert ok_expired is True
+
+
 
 
 

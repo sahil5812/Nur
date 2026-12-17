@@ -87,8 +87,10 @@ def calculate_score(
         score -= 40
         reasons.append("-40 Daily loss limit")
     elif stats["today_pnl"] <= -(loss_lim * 0.5):
-        score -= 20
-        reasons.append("-20 Daily PnL weak")
+        # Avoid double-penalizing a single normal SL loss (-10 Recent loss + -20 weak = -30 deadlock)
+        pnl_penalty = 10 if stats.get("loss_streak", 0) <= 1 else 20
+        score -= pnl_penalty
+        reasons.append(f"-{pnl_penalty} Daily PnL weak")
 
     if stats["today_pnl"] >= (prof_tgt * 0.5):
         score += 10
